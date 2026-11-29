@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMysqlRemote, remotePrefixFor } from './core/remote.js'
 import { MAIN_LIBRARY } from './core/paths.js'
+import { homedir } from 'node:os'
 import { syncAllLibraries } from './core/sync-all.js'
 
 const VERSION = readOwnVersion()
@@ -356,47 +357,36 @@ export function createApiHandler(getStore, options = {}) {
         if (path === 'connections') {
           return json(res, 200, { connections: store.listConnections() })
         }
-        if (path === 'library-settings') {
-          const lib = q.get('lib') || ''
-          if (!lib) return json(res, 400, { error: 'lib is required' })
-          return json(res, 200, { library: lib, settings: { syncSensitive: false, ...store.listLibrarySettings(lib) } })
-        }
-        if (path === 'cloud-libraries') {
-          const connectionId = q.get('connectionId') || ''
-          const conn = store.getConnection(connectionId)
-          if (!conn) return json(res, 404, { error: 'connection not found' })
-          const remote = createMysqlRemote({
-            host: conn.host,
-            port: conn.port,
-            user: conn.user,
-            password: store.connectionPassword(conn.id),
-            tls: conn.tls === 1,
+        if (path === 'export') {
+          const archive = store.exportArchive()
+          const body = JSON.stringify(archive)
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`dsh-knowledge-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.dsht.json`)}`,
+            'cache-control': 'no-store',
           })
+          return res.end(body)
+        }
+        if (path === 'backup/download') {
+          const file = q.get('path') || ''
+          const base = join(store.root, 'backup')
+          if (!file.startsWith(base)) return json(res, 403, { error: 'forbidden' })
           try {
-            const prefix = remotePrefixFor(conn.user)
-            const names = (await remote.listDatabases()).filter((name) => String(name).startsWith(prefix))
-            const libraries = names
-              .map((db) => ({
-                db,
-                library: db === `${prefix}main` ? MAIN_LIBRARY : String(db).slice(prefix.length),
-                syncSensitive: store.librarySetting(db, 'syncSensitive', false) === true,
-              }))
-              .sort((a, b) => a.db.localeCompare(b.db))
-            return json(res, 200, { libraries })
-          } catch (error) {
-            return json(res, 200, { libraries: [], error: String(error?.message ?? error) })
-          } finally {
-            try {
-              await remote.close?.()
-            } catch {
-              /* ignore */
-            }
+            const data = readFileSync(file)
+            res.writeHead(200, {
+              'content-type': 'application/json; charset=utf-8',
+              'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.split(/[\/]/).pop() || 'backup.json')}`,
+              'cache-control': 'no-store',
+            })
+            return res.end(data)
+          } catch {
+            return json(res, 404, { error: 'backup not found' })
           }
         }
         if (path === 'credential-status') {
           const id = q.get('id') || ''
           const row = store.getConnection(id)
-          return json(res, 200, { available: true, saved: Boolean(row?.hasPassword), storage: 'local' })
+          return json(res, 200, { available: true, saved: Boolean(row?.hasPassword), storage: 'file' })
         }
         if (path === 'backups') {
           return json(res, 200, { backups: store.listBackups(q.get('lib') || undefined) })
@@ -697,7 +687,6 @@ export function createApiHandler(getStore, options = {}) {
         }
         if (path === 'delete') {
           const ids = body.ids ?? []
-          if (ids.length) await store.snapshotRows(body.lib, ids, 'delete')
           return json(res, 200, await store.deleteMany(body.lib, ids, 'user'))
         }
         if (path === 'classify') {
@@ -710,6 +699,25 @@ export function createApiHandler(getStore, options = {}) {
             if (out.restored) restored += 1
           }
           return json(res, 200, { restored })
+        }
+        if (path === 'import') {
+          const archive = body.archive
+          const mode = String(body.mode || 'merge')
+          if (!archive || archive.format !== 'dsh-knowledge-archive') return json(res, 200, { ok: false, error: '不是本插件导出的数据文件' })
+          const label = String(body.filename || '导入').replace(/\.dsht\.json$/i, '').replace(/-备份$/, '')
+          const backup = store.createBackup(label)
+          const stats = await store.importArchive(archive, mode)
+          return json(res, 200, { ok: true, backup, stats })
+        }
+        if (path === 'backup/create') {
+          const backup = store.createBackup(body.label || '手动')
+          return json(res, 200, { ok: true, backup })
+        }
+        if (path === 'backup/rename') {
+          return json(res, 200, { ok: true, ...store.renameBackup(body.path, body.name) })
+        }
+        if (path === 'backup/delete') {
+          return json(res, 200, store.deleteBackup(body.path))
         }
         if (path === 'restore-backup') {
           return json(res, 200, await store.restoreBackup(body.path))
@@ -744,20 +752,11 @@ export function createApiHandler(getStore, options = {}) {
             user: body.user,
             tls: body.tls,
             pushAttachments: body.pushAttachments,
+            syncSensitive: body.syncSensitive,
             password: body.password,
           })
           const passwordSaved = Boolean(body.password) || Boolean(conn.hasPassword)
           return json(res, 200, { ok: true, connection: conn, passwordSaved, passwordStorage: 'local' })
-        }
-        if (path === 'library-settings') {
-          const lib = String(body.lib || '')
-          if (!lib) return json(res, 400, { error: 'lib is required' })
-          const allowed = ['syncSensitive']
-          for (const key of Object.keys(body.settings || {})) {
-            if (!allowed.includes(key)) continue
-            store.setLibrarySetting(lib, key, body.settings[key] === true)
-          }
-          return json(res, 200, { ok: true, library: lib, settings: { syncSensitive: false, ...store.listLibrarySettings(lib) } })
         }
         if (path === 'connect/attachments') {
           const conn = await store.setConnectionAttachments(body.id, body.enabled !== false)

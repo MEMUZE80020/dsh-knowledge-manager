@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { loadSettingsFile, saveSettingsFile } from './settings-file.js'
@@ -730,6 +730,7 @@ export class KnowledgeStore {
       user: entry.user ?? '',
       tls: entry.tls ? 1 : 0,
       pushAttachments: entry.pushAttachments === false ? 0 : 1,
+      syncSensitive: entry.syncSensitive === true,
       hasPassword: Boolean(entry.password),
       createdAt: entry.createdAt ?? '',
       lastSyncAt: entry.lastSyncAt ?? '',
@@ -742,7 +743,7 @@ export class KnowledgeStore {
    * switch and password) is written to ~/.dsh/dsh-knowledge-manager.json;
    * a changed address moves the entry instead of leaving a duplicate.
    */
-  async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments, password }) {
+  async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments, syncSensitive, password }) {
     if (!host || !user) throw new Error('host and user are required')
     const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
     return this.run(() => {
@@ -764,6 +765,8 @@ export class KnowledgeStore {
         pushAttachments: attachments,
         createdAt: previous?.createdAt ?? this.settings.connections[nextId]?.createdAt ?? created_at(),
       }
+      if (syncSensitive !== undefined && syncSensitive !== null) entry.syncSensitive = syncSensitive === true
+      else if (previous?.syncSensitive !== undefined) entry.syncSensitive = previous.syncSensitive
       if (password !== undefined && password !== null) entry.password = String(password)
       else if (previous?.password) entry.password = previous.password
       this.settings.connections[nextId] = entry
@@ -1188,6 +1191,228 @@ export class KnowledgeStore {
     })
   }
 
+  // ------------------------------------------------------------------ archive
+
+  /** One JSON document with every library, its entries, revisions, tombstones,
+   *  catalog and attachment bytes. Backups use the same format. */
+  exportArchive() {
+    const libraries = []
+    for (const lib of this.listLibraries()) {
+      const db = this.#lib(lib.name)
+      const schema = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")
+        .all()
+        .map((row) => row.sql)
+      const attachments = db
+        .prepare('SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, path FROM attachments')
+        .all()
+        .map((row) => {
+          let content = ''
+          try {
+            content = existsSync(row.path) ? readFileSync(row.path).toString('base64') : ''
+          } catch {
+            /* missing file: keep metadata only */
+          }
+          const { path, ...meta } = row
+          return { ...meta, content }
+        })
+      libraries.push({
+        name: lib.name,
+        kind: lib.kind,
+        originHost: lib.originHost ?? '',
+        remoteDb: lib.remoteDb ?? '',
+        schema,
+        entries: db.prepare('SELECT * FROM knowledge').all(),
+        revisions: db.prepare('SELECT * FROM revisions').all(),
+        tombstones: db.prepare('SELECT * FROM tombstones').all(),
+        catalog: db.prepare('SELECT * FROM _catalog').all(),
+        attachments,
+      })
+    }
+    return { format: 'dsh-knowledge-archive', version: 1, exportedAt: now(), libraries }
+  }
+
+  /** Import an archive. mode: replace | overwrite | merge. */
+  async importArchive(archive, mode = 'merge') {
+    if (!archive || archive.format !== 'dsh-knowledge-archive' || !Array.isArray(archive.libraries)) {
+      throw new Error('不是本插件导出的数据文件')
+    }
+    const applyMode = ['replace', 'overwrite', 'merge'].includes(mode) ? mode : 'merge'
+    const stats = { mode: applyMode, libraries: 0, entries: 0, attachments: 0, skipped: 0 }
+
+    if (applyMode === 'replace') {
+      for (const lib of this.listLibraries()) {
+        const db = this.#lib(lib.name)
+        for (const table of ['knowledge_fts', 'attachments', 'revisions', 'tombstones', 'knowledge']) {
+          try {
+            db.prepare(`DELETE FROM ${table}`).run()
+          } catch {
+            /* table may not exist in very old files */
+          }
+        }
+        try {
+          rmSync(attachmentDir(this.root, lib.name), { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    for (const lib of archive.libraries) {
+      const kind = lib.kind === 'main' ? 'main' : lib.kind === 'agent' ? 'agent' : 'remote'
+      await this.ensureLibrary(lib.name, {
+        kind,
+        originHost: lib.originHost ?? '',
+        remoteDb: lib.remoteDb ?? '',
+        createdBy: 'import',
+      })
+      const db = this.#lib(lib.name)
+      stats.libraries += 1
+
+      for (const entry of lib.entries ?? []) {
+        const local = db.prepare('SELECT updated_at FROM knowledge WHERE id = ?').get(entry.id)
+        if (applyMode === 'merge' && local && String(entry.updated_at ?? '') <= String(local.updated_at ?? '')) {
+          stats.skipped += 1
+          continue
+        }
+        db.prepare(
+          `INSERT OR REPLACE INTO knowledge(id, title, body, tags, tier, sensitivity, syncable, version, hash,
+             created_at, updated_at, deleted, source, session_id, turn_id, flagged_modified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          entry.id,
+          entry.title ?? '',
+          entry.body ?? '',
+          entry.tags ?? '',
+          entry.tier ?? 'tentative',
+          entry.sensitivity ?? 'safe',
+          entry.syncable ?? (entry.sensitivity === 'safe' ? 1 : 0),
+          entry.version ?? 1,
+          entry.hash ?? contentHash(entry.title, entry.body, entry.tags),
+          entry.created_at ?? now(),
+          entry.updated_at ?? now(),
+          entry.deleted ?? 0,
+          entry.source ?? 'import',
+          entry.session_id ?? '',
+          entry.turn_id ?? '',
+          entry.flagged_modified ?? 0,
+        )
+        stats.entries += 1
+      }
+
+      for (const revision of lib.revisions ?? []) {
+        try {
+          db.prepare(
+            'INSERT OR REPLACE INTO revisions(knowledge_id, version, title, body, tags, updated_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          ).run(
+            revision.knowledge_id,
+            revision.version,
+            revision.title ?? '',
+            revision.body ?? '',
+            revision.tags ?? '',
+            revision.updated_at ?? now(),
+            revision.reason ?? 'import',
+          )
+        } catch {
+          /* skip malformed revision */
+        }
+      }
+
+      for (const tombstone of lib.tombstones ?? []) {
+        db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by) VALUES (?, ?, ?)').run(
+          tombstone.id,
+          tombstone.deleted_at ?? now(),
+          tombstone.deleted_by ?? 'import',
+        )
+        db.prepare('UPDATE knowledge SET deleted = 1 WHERE id = ?').run(tombstone.id)
+      }
+
+      for (const catalog of lib.catalog ?? []) {
+        try {
+          db.prepare(
+            'INSERT OR REPLACE INTO _catalog(table_name, title, description, kind, columns_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          ).run(
+            catalog.table_name,
+            catalog.title ?? '',
+            catalog.description ?? '',
+            catalog.kind ?? 'base',
+            catalog.columns_json ?? '[]',
+            catalog.created_at ?? now(),
+          )
+        } catch {
+          /* ignore */
+        }
+      }
+
+      for (const attachment of lib.attachments ?? []) {
+        if (!attachment.content) continue
+        const dir = join(attachmentDir(this.root, lib.name), attachment.id)
+        mkdirSync(dir, { recursive: true })
+        const safeName = String(attachment.name || `file-${attachment.id}`).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120) || `file-${attachment.id}`
+        const target = join(dir, safeName)
+        writeFileSync(target, Buffer.from(attachment.content, 'base64'))
+        db.prepare(
+          `INSERT OR REPLACE INTO attachments(id, knowledge_id, name, path, bytes, sha256, pushed)
+           VALUES (?, ?, ?, ?, ?, ?, 0)`,
+        ).run(
+          attachment.id,
+          attachment.knowledgeId,
+          attachment.name ?? '',
+          target,
+          Number(attachment.bytes) || 0,
+          attachment.sha256 ?? '',
+        )
+        stats.attachments += 1
+      }
+    }
+    return stats
+  }
+
+  // ------------------------------------------------------------------ backups
+
+  /** A backup is the same JSON document as an export, kept under backup/. */
+  createBackup(label = '手动') {
+    const archive = this.exportArchive()
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const safe = String(label || '手动').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40)
+    const name = `${stamp}-${safe}-备份`
+    const dir = backupDir(this.root)
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, `${name}.json`)
+    writeFileSync(path, JSON.stringify(archive))
+    const created = now()
+    const expires = new Date(Date.now() + 3650 * 24 * 3600 * 1000).toISOString()
+    this.meta.prepare('INSERT OR REPLACE INTO kb_backup(path, covers_lib, created_at, expires_at) VALUES (?, ?, ?, ?)').run(path, 'all', created, expires)
+    return { name, path, createdAt: created, bytes: archive ? JSON.stringify(archive).length : 0 }
+  }
+
+  readBackup(path) {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  }
+
+  async restoreBackup(path) {
+    return this.importArchive(this.readBackup(path), 'replace')
+  }
+
+  renameBackup(path, nextName) {
+    const clean = String(nextName || '').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)
+    if (!clean) throw new Error('备份名不能为空')
+    const nextPath = join(backupDir(this.root), `${clean}.json`)
+    renameSync(path, nextPath)
+    this.meta.prepare('UPDATE kb_backup SET path = ? WHERE path = ?').run(nextPath, path)
+    return { path: nextPath, name: clean }
+  }
+
+  deleteBackup(path) {
+    try {
+      rmSync(path, { force: true })
+    } catch {
+      /* ignore */
+    }
+    this.meta.prepare('DELETE FROM kb_backup WHERE path = ?').run(path)
+    return { ok: true }
+  }
+
   // ------------------------------------------------------------------ backup
 
   /** Write a diff snapshot of the given rows before a destructive change. */
@@ -1212,52 +1437,6 @@ export class KnowledgeStore {
         .prepare('INSERT OR REPLACE INTO kb_backup(path, covers_lib, created_at, expires_at) VALUES (?, ?, ?, ?)')
         .run(file, library, stamp, expires)
       return { path: file, rows: rows.length }
-    })
-  }
-
-  /** Reverse-apply one diff snapshot: restore rows, drop their tombstones. */
-  async restoreBackup(file) {
-    return this.run(() => {
-      const payload = JSON.parse(readFileSync(file, 'utf8'))
-      const library = payload.library
-      const db = this.#lib(library)
-      let restored = 0
-      for (const row of payload.rows ?? []) {
-        if (row.__kind === 'revision') {
-          db.prepare(
-            `INSERT OR REPLACE INTO revisions(knowledge_id, version, title, body, tags, updated_at, reason)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          ).run(row.knowledge_id, row.version, row.title, row.body, row.tags, row.updated_at, row.reason ?? 'restored')
-          continue
-        }
-        db.prepare(
-          `INSERT OR REPLACE INTO knowledge(id, title, body, tags, session_id, turn_id, source, created_by, tier,
-             sensitivity, syncable, version, supersedes, hash, created_at, updated_at, flagged_modified, deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(
-          row.id,
-          row.title,
-          row.body,
-          row.tags,
-          row.session_id,
-          row.turn_id,
-          row.source,
-          row.created_by,
-          row.tier,
-          row.sensitivity,
-          row.syncable,
-          row.version,
-          row.supersedes,
-          row.hash,
-          row.created_at,
-          row.updated_at,
-          row.flagged_modified,
-          row.deleted ?? 0,
-        )
-        db.prepare('DELETE FROM tombstones WHERE id = ?').run(row.id)
-        restored += 1
-      }
-      return { library, restored }
     })
   }
 

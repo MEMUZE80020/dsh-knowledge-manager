@@ -638,21 +638,6 @@ window.__ModuleLoader__.load({
           h('select', { value: filters.sort, onChange: (e) => setFilters({ ...filters, sort: e.target.value }), style: input }, [['relevance', '相关度'], ['time', '时间']].map(([v, l]) => h('option', { key: v, value: v }, l))),
         ),
         h(
-          'div',
-          { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 } },
-          h('button', {
-            style: btnPrimary,
-            onClick: () => {
-              try {
-              } catch {
-                /* ignore */
-              }
-              if (onJump) onJump('added')
-              else openKnowledgePage('added')
-            },
-          }, '→ 去新增记录'),
-        ),
-        h(
           BatchBar,
           { count: selected.length, onClear: () => setSelected([]) },
           h('button', { style: btn, disabled: !selected.length, onClick: async () => { await post('classify', { lib: groups[0]?.library || 'dsh-main', ids: selected, to: 'sensitive' }); setSelected([]); load() } }, '批量设为敏感'),
@@ -784,23 +769,8 @@ window.__ModuleLoader__.load({
         {
           title: '疑似记录',
           desc: '默认不推云端；通过后进待推队列并移入新增记录',
-          actions: h('div', { style: { display: 'flex', gap: 8 } }, h('button', { style: btn, onClick: () => (onJump ? onJump('added') : openKnowledgePage('added')) }, '查看新增记录'), h('button', { style: btn, onClick: reload }, '刷新')),
+          actions: h('div', { style: { display: 'flex', gap: 8 } }, h('button', { style: btn, onClick: reload }, '刷新')),
         },
-        h(
-          'div',
-          { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 } },
-          h('button', {
-            style: btnPrimary,
-            onClick: () => {
-              try {
-              } catch {
-                /* ignore */
-              }
-              if (onJump) onJump('added')
-              else openKnowledgePage('added')
-            },
-          }, '→ 去新增记录'),
-        ),
         h(
           BatchBar,
           { count: selected.length, onClear: () => setSelected([]) },
@@ -826,7 +796,7 @@ window.__ModuleLoader__.load({
           ),
         ),
         data && !data.groups.length
-          ? h('div', { style: card }, h('div', { style: muted }, '没有待归类的疑似记录。'), h('a', { href: '#', style: { cursor: 'pointer' }, onClick: (e) => { e.preventDefault(); if (onJump) onJump('added'); else openKnowledgePage('added') } }, '去「新增记录」看看 →'))
+          ? h('div', { style: card }, h('div', { style: muted }, '没有待归类的疑似记录；新记录会先出现在「新增记录」里。'))
           : null,
       )
     }
@@ -882,7 +852,6 @@ window.__ModuleLoader__.load({
       const [conns, setConns] = useState([])
       const [openList, setOpenList] = useState({})
       const [clouds, setClouds] = useState({})
-      const [settingsDb, setSettingsDb] = useState(null)
       const loadConns = () => fetch(`${API}/connections`).then((r) => r.json()).then((d) => setConns(d.connections || [])).catch(() => {})
       useEffect(() => {
         loadConns()
@@ -934,72 +903,14 @@ window.__ModuleLoader__.load({
                               { key: item.db, style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
                               h('div', { style: { flex: 1, minWidth: 140 } },
                                 h('div', null, item.db),
-                                h('div', { style: muted }, `对应本地库：${item.library}${item.syncSensitive ? ' · 同步敏感数据：开' : ''}`),
+                                h('div', { style: muted }, `对应本地库：${item.library}`),
                               ),
-                              h('button', { style: btn, onClick: () => setSettingsDb(item.db) }, '设置'),
+                              null,
                             ),
                           )
                         : h('div', { style: muted }, '云端还没有这个插件的库，点「立即同步」创建'),
                 )
               : null,
-          ),
-        ),
-        settingsDb ? h(LibrarySettingsDialog, { library: settingsDb, onClose: () => setSettingsDb(null) }) : null,
-      )
-    }
-
-    function LibrarySettingsDialog({ library, onClose }) {
-      const [form, setForm] = useState(null)
-      const [advanced, setAdvanced] = useState(false)
-      const [saved, setSaved] = useState(false)
-      useEffect(() => {
-        fetch(`${API}/library-settings?lib=${encodeURIComponent(library)}`)
-          .then((r) => r.json())
-          .then((data) => setForm({ syncSensitive: Boolean(data?.settings?.syncSensitive) }))
-          .catch(() => setForm({ syncSensitive: false }))
-      }, [library])
-      const save = async () => {
-        await post('library-settings', { lib: library, settings: form })
-        setSaved(true)
-        setTimeout(() => setSaved(false), 1500)
-      }
-      return h(
-        'div',
-        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
-        h(
-          'div',
-          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 460, maxWidth: '92vw', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
-          h('div', { style: { fontWeight: 600, fontSize: 15 } }, `库设置 · ${library}`),
-          h('div', { style: muted }, '只影响这个云端库；默认值都是关闭。'),
-          !form
-            ? h('div', { style: muted }, '加载中…')
-            : h(
-                'div',
-                null,
-                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => setAdvanced(!advanced) }, advanced ? '收起高级设置' : '高级设置'),
-                advanced
-                  ? h(
-                      'div',
-                      { style: { marginTop: 10, paddingTop: 10, borderTop: hair, display: 'flex', flexDirection: 'column', gap: 8 } },
-                      h(
-                        'label',
-                        { style: { display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' } },
-                        h('input', { type: 'checkbox', checked: Boolean(form.syncSensitive), onChange: (e) => setForm({ ...form, syncSensitive: e.target.checked }) }),
-                        h(
-                          'span',
-                          null,
-                          h('div', null, '同步敏感数据'),
-                          h('div', { style: muted }, '开启后，这个库里标为敏感 / 疑似的条目和附件也会上传到云端。默认关闭；只对当前库生效，不能批量设置。'),
-                        ),
-                      ),
-                    )
-                  : null,
-              ),
-          h(
-            'div',
-            { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 } },
-            h('button', { style: btn, onClick: onClose }, '关闭'),
-            h('button', { style: btnPrimary, disabled: !form, onClick: save }, saved ? '已保存' : '保存'),
           ),
         ),
       )
@@ -1014,6 +925,7 @@ window.__ModuleLoader__.load({
         password: '',
         tls: Boolean(initial?.tls),
         pushAttachments: initial ? initial.pushAttachments !== 0 : true,
+        syncSensitive: initial ? initial.syncSensitive === true : false,
       })
       const [result, setResult] = useState(null)
       const [advanced, setAdvanced] = useState(false)
@@ -1120,6 +1032,13 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'number', value: form.connectTimeoutSec ?? 8, onChange: set('connectTimeoutSec'), style: { ...input, width: 120 } }),
                 h('div', null, '失败重试'),
                 h('label', { style: { ...muted, display: 'flex', gap: 6, alignItems: 'center' } }, h('input', { type: 'checkbox', checked: Boolean(form.retryFailed), onChange: set('retryFailed') }), '连接失败时按退避重试'),
+                h('div', null, '敏感数据'),
+                h(
+                  'label',
+                  { style: { display: 'flex', gap: 6, alignItems: 'flex-start', cursor: 'pointer' } },
+                  h('input', { type: 'checkbox', checked: Boolean(form.syncSensitive), onChange: set('syncSensitive') }),
+                  h('span', null, h('div', null, '同步敏感数据'), h('div', { style: muted }, '开启后，这条连接会把它同步的库里的敏感 / 疑似条目和附件也传到云端；默认关闭。')),
+                ),
               )
             : null,
         ),
@@ -1211,6 +1130,202 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ImportDialog({ filename, archive, onClose, onDone }) {
+      const MODES = [
+        { key: 'replace', label: '替换', hint: '删除本机现有全部内容，再写入导入文件' },
+        { key: 'overwrite', label: '覆盖', hint: '多出的内容导入；相同的内容以导入文件为准，不比较时间' },
+        { key: 'merge', label: '增量', hint: '多出的内容导入；相同的内容保留修改时间更新的那一份' },
+      ]
+      const [mode, setMode] = useState('merge')
+      const [left, setLeft] = useState(3)
+      const [running, setRunning] = useState(false)
+      const [progress, setProgress] = useState(0)
+      const [done, setDone] = useState(null)
+      const [error, setError] = useState('')
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+      const base = String(filename || '导入').replace(/\.dsht\.json$/i, '')
+      const backupName = `${stamp}-${base}-备份`
+      useEffect(() => {
+        if (running || done) return undefined
+        if (left <= 0) return undefined
+        const timer = setTimeout(() => setLeft((n) => n - 1), 1000)
+        return () => clearTimeout(timer)
+      }, [left, running, done])
+      useEffect(() => {
+        if (!running) return undefined
+        const timer = setInterval(() => setProgress((p) => (p < 90 ? p + 6 : p)), 250)
+        return () => clearInterval(timer)
+      }, [running])
+      const run = async () => {
+        setRunning(true)
+        setError('')
+        try {
+          const res = await post('import', { filename, archive, mode })
+          if (!res?.ok) {
+            setError(res?.error || '导入失败')
+            setRunning(false)
+            return
+          }
+          setProgress(100)
+          // Push the imported rows to the cloud and refresh their operation time.
+          let syncError = ''
+          try {
+            await post('sync', {})
+          } catch (e) {
+            syncError = String(e?.message || e)
+          }
+          setDone({ backup: res.backup, stats: res.stats, syncError })
+        } catch (e) {
+          setError(String(e?.message || e))
+        } finally {
+          setRunning(false)
+        }
+      }
+      const modeInfo = MODES.find((m) => m.key === mode)
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 560, maxWidth: '92vw', maxHeight: '86vh', overflow: 'auto', border: hair, display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, `导入数据 · ${base}`),
+          done
+            ? h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                h('div', { style: { color: '#2e9a6a', fontWeight: 600 } }, '已完成'),
+                h('div', { style: muted }, `库 ${done.stats?.libraries ?? 0} 个、条目 ${done.stats?.entries ?? 0} 条、附件 ${done.stats?.attachments ?? 0} 个。`),
+                h('div', { style: muted }, `导入前的备份：${done.backup?.name || backupName}（设置 → 数据管理 → 备份列表里可以回滚/下载）`),
+                done.syncError ? h('div', { style: { color: '#c0392b' } }, `已导入，但同步云端失败：${done.syncError}`) : h('div', { style: muted }, '已尝试同步到云端。'),
+              )
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                h('div', { style: muted }, '先选择处理方式。鼠标悬停可看说明；确认按钮 3 秒后可用。'),
+                ...MODES.map((item) =>
+                  h(
+                    'label',
+                    {
+                      key: item.key,
+                      title: `${item.label}：${item.hint}`,
+                      style: { display: 'flex', gap: 8, alignItems: 'flex-start', border: hair, borderRadius: 8, padding: '8px 10px', cursor: 'pointer', background: mode === item.key ? 'color-mix(in srgb, currentColor 6%, transparent)' : 'transparent' },
+                    },
+                    h('input', { type: 'radio', name: 'mode', checked: mode === item.key, onChange: () => setMode(item.key) }),
+                    h('span', null, h('div', { style: { fontWeight: 600 } }, item.label), h('div', { style: muted }, item.hint)),
+                  ),
+                ),
+                h('div', { style: { ...muted, borderTop: hair, paddingTop: 8 } },
+                  h('div', null, `将自动创建备份：${backupName}`),
+                  h('div', null, '回滚位置：设置 → 数据管理 → 备份列表'),
+                  h('div', null, `本次操作：${modeInfo?.hint || ''}`),
+                ),
+                running
+                  ? h('div', { style: { height: 8, background: 'color-mix(in srgb, currentColor 10%, transparent)', borderRadius: 4, overflow: 'hidden' } },
+                      h('div', { style: { height: '100%', width: `${progress}%`, background: '#2f6fd0', transition: 'width .25s' } }))
+                  : null,
+                error ? h('div', { style: { color: '#c0392b' } }, error) : null,
+              ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 } },
+            h('button', { style: btn, onClick: onClose, disabled: running }, done ? '关闭' : '取消'),
+            done
+              ? null
+              : h('button', { style: btnPrimary, disabled: running || left > 0, onClick: run }, running ? '导入中…' : left > 0 ? `${left} 秒后可执行` : '确认执行'),
+          ),
+        ),
+      )
+    }
+
+    function DataTools({ onClear, clearMsg }) {
+      const [backups, setBackups] = useState([])
+      const [msg, setMsg] = useState('')
+      const [busy, setBusy] = useState('')
+      const [pending, setPending] = useState(null)
+      const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setBackups(d.backups || [])).catch(() => {})
+      useEffect(() => { load() }, [])
+      const backupNow = async () => {
+        setBusy('backup')
+        try {
+          const res = await post('backup/create', { label: '手动' })
+          setMsg(res?.ok ? `已创建备份：${res.backup?.name || ''}` : '备份失败')
+          load()
+        } catch (e) {
+          setMsg(`备份失败：${e?.message || e}`)
+        } finally {
+          setBusy('')
+        }
+      }
+      const pickFile = (event) => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        const reader = new FileReader()
+        reader.onload = () => {
+          try {
+            const archive = JSON.parse(String(reader.result || '{}'))
+            if (archive.format !== 'dsh-knowledge-archive') throw new Error('不是本插件导出的数据文件')
+            setPending({ filename: file.name, archive })
+          } catch (e) {
+            setMsg(`无法读取：${e?.message || e}`)
+          }
+        }
+        reader.readAsText(file)
+      }
+      const rename = async (backup) => {
+        const name = window.prompt('新的备份名（不含 .json）', String(backup.path).split(/[\\/]/).pop().replace(/\.json$/, ''))
+        if (!name) return
+        await post('backup/rename', { path: backup.path, name })
+        load()
+      }
+      const remove = async (backup) => {
+        if (!window.confirm(`删除备份 ${String(backup.path).split(/[\\/]/).pop()}？`)) return
+        await post('backup/delete', { path: backup.path })
+        load()
+      }
+      const restore = async (backup) => {
+        if (!window.confirm('用这个备份替换当前全部内容？替换前不会再自动备份。')) return
+        setBusy('restore')
+        try {
+          await post('restore-backup', { path: backup.path })
+          setMsg('已回滚，建议刷新页面')
+        } catch (e) {
+          setMsg(`回滚失败：${e?.message || e}`)
+        } finally {
+          setBusy('')
+        }
+      }
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+          h('button', { style: btn, disabled: busy === 'backup', onClick: backupNow }, busy === 'backup' ? '备份中…' : '立即备份'),
+          h('a', { href: `${API}/export`, download: 'dsh-knowledge.dsht.json', style: { ...btn, textDecoration: 'none', color: 'inherit' } }, '导出全部数据'),
+          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入数据', h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' }, onChange: pickFile })),
+          h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: onClear }, '清除全部数据'),
+        ),
+        msg ? h('div', { style: muted }, msg) : null,
+        h('div', { style: { fontWeight: 600, marginTop: 4 } }, `备份（${backups.length}）`),
+        ...(backups.length
+          ? backups.slice(0, 20).map((backup) =>
+              h(
+                'div',
+                { key: backup.path, style: { ...muted, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: hair, paddingTop: 6 } },
+                h('span', { style: { flex: 1, minWidth: 160, wordBreak: 'break-all' } }, `${String(backup.path).split(/[\\/]/).pop()} · ${String(backup.createdAt).slice(0, 19)}`),
+                h('a', { href: `${API}/backup/download?path=${encodeURIComponent(backup.path)}`, download: true, style: { ...btn, textDecoration: 'none', color: 'inherit', padding: '2px 8px', fontSize: 12 } }, '下载'),
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => rename(backup) }, '重命名'),
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, disabled: busy === 'restore', onClick: () => restore(backup) }, '回滚'),
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => remove(backup) }, '删除'),
+              ),
+            )
+          : [h('div', { key: 'none', style: muted }, '还没有备份；点「立即备份」创建')]),
+        clearMsg ? h('div', { style: muted }, clearMsg) : null,
+        pending ? h(ImportDialog, { filename: pending.filename, archive: pending.archive, onClose: () => setPending(null), onDone: () => { setPending(null); load() } }) : null,
+      )
+    }
+
     function SettingsPage() {
       const [form, setForm] = useState(null)
       const [saved, setSaved] = useState(false)
@@ -1292,13 +1407,6 @@ window.__ModuleLoader__.load({
 
         h(
           SettingsGroup,
-          { title: '备份', desc: 'DSH 启动时与定期清理' },
-          h(SettingsRow, { label: '启动时备份', tip: 'DSH 启动时对每个库做一次备份' }, field('startupBackup', 'checkbox')),
-          h(SettingsRow, { label: '备份保留天数', tip: '超过天数的备份在下次清理时删除' }, field('backupRetentionDays', 'number')),
-        ),
-
-        h(
-          SettingsGroup,
           { title: '敏感词', desc: '命中后把条目标为疑似 / 敏感，敏感条目不进入云端' },
           h(SettingsRow, { label: '默认敏感词（每行一个）', tip: '内置敏感词，用于把命中条目标为疑似/敏感' }, field('defaultSensitiveKeywords', 'textarea')),
           h(SettingsRow, { label: '自定义敏感词（每行一个）', tip: '额外补充的敏感词，每行一个' }, field('sensitiveKeywords', 'textarea')),
@@ -1320,13 +1428,8 @@ window.__ModuleLoader__.load({
 
         h(
           SettingsGroup,
-          { title: '危险操作', desc: '不可恢复，请先确认备份' },
-          h(
-            'div',
-            { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, alignItems: 'center' } },
-            clearMsg ? h('div', { style: muted }, clearMsg) : null,
-            h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: () => setClearOpen(true) }, '清除全部数据'),
-          ),
+          { title: '数据管理', desc: '备份、导出、导入与清除；备份只存在本机' },
+          h(DataTools, { onClear: () => setClearOpen(true), clearMsg }),
         ),
 
         h(ConfirmDialog, {

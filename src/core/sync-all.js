@@ -52,7 +52,7 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
             library: lib.name,
             remoteDb,
             pushAttachments: conn.pushAttachments !== 0,
-            syncSensitive: store.librarySetting(remoteDb, 'syncSensitive', false) === true,
+            syncSensitive: conn.syncSensitive === true,
           }),
         )
       }
