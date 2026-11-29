@@ -59,6 +59,8 @@ github:MEMUZE80020/dsh-knowledge-manager
 - ✅ 一键清除全部数据（10 秒二次确认）
 - ✅ GitHub 更新检查 / 自动更新，内置国内加速通道，更新完成后红色重启提示
 - ✅ GitHub Release：安装包 ZIP + 手动安装说明
+- ✅ HTTP 接口接入 DSH 准入校验（Host/Origin 围栏 + 登录令牌），别的网页无法调用本地接口（0.3.3）
+- ✅ 已收录进 awesome-dsh-plugin 插件市场（memory 分类）
 
 ## 未完成 / 待验证（欢迎提 Issues 或 PR）
 
@@ -69,7 +71,6 @@ github:MEMUZE80020/dsh-knowledge-manager
 - ⚠️ 深色主题个别颜色、窄窗口布局尚未打磨
 - ⚠️ 英文界面与英文文档未完整翻译
 - ⚠️ npm 发布未完成（当前仅 GitHub 安装）
-- ⚠️ DSH 市场收录 PR 待仓库创建满 1 天后提交
 
 > 上面带 ⚠️ 的项都属于“能跑但没被充分验证”或“还没做”，发现问题请直接开 Issue；也欢迎 PR，尤其是导入导出、远程推送和跨平台适配。
 
@@ -77,6 +78,7 @@ github:MEMUZE80020/dsh-knowledge-manager
 
 - 所有知识只存在本机：`~/.dsh/knowledge/`，不上传仓库。
 - 外部连接密码交给 DSH 凭据服务，不写入日志。
+- 本地 HTTP 接口（`/kb-api`）接入 DSH 准入校验，只接受本机 DSH 页面发起的请求。
 - 更新检查只访问 GitHub（含国内镜像），不包含任何私人服务器地址。
 
 ## 链接

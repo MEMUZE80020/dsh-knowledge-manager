@@ -12,11 +12,100 @@ function json(res, status, body) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'content-type',
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
   })
   res.end(payload)
+}
+
+/**
+ * Admission for the HTTP surface.
+ *
+ * The harness's web server leaves authentication to each route: a route
+ * registered raw answers any local process and any page open in any browser.
+ * The `connection` service is the host's own gate, so every request goes
+ * through it before touching the store.
+ *
+ * Two shapes exist across releases: `admit(facts)` (DSH >= 0.2.3) answers
+ * `{ peer }` or `{ rejection }`; `requestRejection(request)` (0.1.0-rc.8 ..
+ * 0.2.2) answers 401 / 403 / `undefined`. A host that publishes neither, or
+ * one whose check throws, is answered 503 - never with a fall-open.
+ *
+ * The last-resort fence is local: `Sec-Fetch-Site` / `Origin` are set by the
+ * browser, so another page in the same browser cannot drive the knowledge
+ * base even on a host without the gate.
+ */
+function admissionFacts(req) {
+  const host = req?.headers?.host ?? 'localhost'
+  const scheme = req?.socket?.encrypted === true ? 'https' : 'http'
+  let url
+  try {
+    url = new URL(req.url ?? '/', `${scheme}://${host}`).href
+  } catch {
+    url = `${scheme}://localhost/`
+  }
+  return { method: req?.method ?? 'GET', headers: req?.headers ?? {}, socket: req?.socket, url }
+}
+
+function localFence(req) {
+  const headers = req?.headers
+  if (!headers || typeof headers !== 'object') return undefined
+  const site = String(headers['sec-fetch-site'] || '').toLowerCase()
+  if (site === 'cross-site') return 403
+  const origin = headers.origin
+  if (origin === 'null') return 403
+  if (origin) {
+    let parsed
+    try {
+      parsed = new URL(origin)
+    } catch {
+      return 403
+    }
+    const host = String(headers.host || '').toLowerCase()
+    if (/^https?:$/.test(parsed.protocol) && host && parsed.host.toLowerCase() !== host) return 403
+  }
+  return undefined
+}
+
+export function requestRejection(req, connection) {
+  if (connection) {
+    if (typeof connection.admit === 'function') {
+      let answer
+      try {
+        answer = connection.admit(admissionFacts(req))
+      } catch {
+        return 503
+      }
+      if (answer && typeof answer === 'object' && 'rejection' in answer) {
+        const status = Number(answer.rejection)
+        return Number.isInteger(status) && status >= 400 ? status : 403
+      }
+      if (answer && typeof answer === 'object' && 'peer' in answer) return localFence(req)
+      // An answer we cannot read is not an admission.
+      return 503
+    }
+    if (typeof connection.requestRejection === 'function') {
+      let verdict
+      try {
+        verdict = connection.requestRejection(req)
+      } catch {
+        return 503
+      }
+      if (verdict !== undefined && verdict !== null) {
+        const status = typeof verdict === 'number' ? verdict : Number(verdict?.status)
+        return Number.isInteger(status) && status >= 400 ? status : 403
+      }
+      return localFence(req)
+    }
+  }
+  return localFence(req)
+}
+
+function resolveConnection(source) {
+  if (typeof source !== 'function') return source
+  try {
+    return source()
+  } catch {
+    return undefined
+  }
 }
 
 async function readJson(req) {
@@ -32,6 +121,11 @@ async function readJson(req) {
 
 export function createApiHandler(getStore, options = {}) {
   return async (req, res) => {
+    const rejection = requestRejection(req, resolveConnection(options.getConnection))
+    if (rejection !== undefined) {
+      const error = rejection === 401 ? 'unauthorized' : rejection === 403 ? 'forbidden' : 'unavailable'
+      return json(res, rejection, { error })
+    }
     try {
       const store = await getStore()
       const url = new URL(req.url, 'http://local')
@@ -39,11 +133,7 @@ export function createApiHandler(getStore, options = {}) {
       const q = url.searchParams
 
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, {
-          'access-control-allow-origin': '*',
-          'access-control-allow-headers': 'content-type',
-          'access-control-allow-methods': 'GET, POST, OPTIONS',
-        })
+        res.writeHead(204, { 'cache-control': 'no-store' })
         return res.end()
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
@@ -555,8 +645,28 @@ export function createApiHandler(getStore, options = {}) {
 export function registerApi(ctx, getStore) {
   const webServer = ctx.get?.('webServer') ?? ctx.webServer
   if (!webServer) return () => {}
+
+  // `admit` checks the browser login through `connection.authentication`, and
+  // cordis only allows that read from a context that declares both. Hosts
+  // without the registry leave this scope cold, and `requestRejection` (read
+  // from `ctx` as before) needs no declaration.
+  let gateScope
+  let gateCtx
+  try {
+    gateScope = ctx.inject?.(['connection', 'connection.authentication'], (scoped) => {
+      gateCtx = scoped
+      return () => {
+        if (gateCtx === scoped) gateCtx = undefined
+      }
+    })
+  } catch {
+    gateScope = undefined
+  }
+
   const handler = createApiHandler(getStore, {
     credentials: ctx.get?.('credentials'),
+    // Resolved per request: the connection service may mount after the routes do.
+    getConnection: () => (gateCtx ?? ctx).get?.('connection') ?? (gateCtx ?? ctx).connection,
   })
   let dispose
   try {
@@ -567,6 +677,11 @@ export function registerApi(ctx, getStore) {
   return () => {
     try {
       dispose()
+    } catch {
+      /* ignore */
+    }
+    try {
+      gateScope?.dispose?.()
     } catch {
       /* ignore */
     }
