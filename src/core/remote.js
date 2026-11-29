@@ -196,6 +196,14 @@ export function createMysqlRemote(options) {
       const count = Number((info && info[0] && (info[0].n ?? Object.values(info[0])[0])) || 0)
       if (!count) await conn.query(`ALTER TABLE ${ident(columnTable)} ADD COLUMN ${column} DATETIME(3) NULL`)
     }
+    // Rows written before the operation clock existed fall back to the times
+    // they already had, so the new cursor can still see them.
+    try {
+      await conn.query(`UPDATE ${ident(`${prefix}knowledge`)} SET operated_at = updated_at WHERE operated_at IS NULL`)
+      await conn.query(`UPDATE ${ident(`${prefix}tombstones`)} SET operated_at = deleted_at WHERE operated_at IS NULL`)
+    } catch {
+      /* a fresh server has no rows yet */
+    }
   }
 
   /** The server's per-packet cap, read once per connection. */
@@ -285,10 +293,10 @@ export function createMysqlRemote(options) {
     }
     await conn.query(`USE ${ident(db)}`)
     const [rows] = sinceIso
-      ? await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt FROM ${ident(`${prefix}knowledge`)} WHERE operated_at > ?`, [new Date(sinceIso)])
+      ? await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt FROM ${ident(`${prefix}knowledge`)} WHERE COALESCE(operated_at, updated_at) > ?`, [new Date(sinceIso)])
       : await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt FROM ${ident(`${prefix}knowledge`)}`)
     const [stones] = sinceIso
-      ? await conn.query(`SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM ${ident(`${prefix}tombstones`)} WHERE operated_at > ?`, [new Date(sinceIso)])
+      ? await conn.query(`SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM ${ident(`${prefix}tombstones`)} WHERE COALESCE(operated_at, deleted_at) > ?`, [new Date(sinceIso)])
       : await conn.query(`SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM ${ident(`${prefix}tombstones`)}`)
     let attachments = []
     try {
