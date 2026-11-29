@@ -33,43 +33,55 @@ services:
 mkdir -p /srv/dsh-kb/conf.d && cd /srv/dsh-kb && docker compose up -d
 ```
 
-## 三、建账号与授权（插件侧只需填账号密码）
+## 三、进入容器建账号与授权（插件侧只需填账号密码）
 
-插件连接后会自动列出该账号可见的 database，并自动建本地副本；如果本地有新库而云端没有，会用当前账号尝试 `CREATE DATABASE`。因此账号需要：
+### 3.1 先找到容器名
 
-```sql
--- 用 root 执行一次
-CREATE USER 'dsh_kb'@'%' IDENTIFIED BY '换成强密码';
-GRANT CREATE, GRANT OPTION ON *.* TO 'dsh_kb'@'%';
+```sh
+docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
 ```
 
-> 不想给 `CREATE`/`GRANT OPTION` 也可以：由管理员先建好库再 `GRANT ALL ON db名.* TO 'dsh_kb'@'%'`，插件只会同步已授权的库，不会尝试建库。
+`docker compose up -d` 起的容器名一般是 `项目目录名-mariadb-1`（比如 `dsh-kb-mariadb-1`），下面的命令用它；用 `docker ps` 看到什么就换成什么。
 
-已有账号时最省事的是直接给数据权限（库由你建好）：
+### 3.2 进入数据库命令行
+
+```sh
+# 方式一：compose（在 docker-compose.yml 所在目录执行，容器名自动匹配）
+docker compose exec mariadb mariadb -uroot -p
+
+# 方式二：已有容器名
+docker exec -it dsh-kb-mariadb-1 mariadb -uroot -p
+```
+
+提示 `Enter password:` 时输入 compose 文件里的 `MARIADB_ROOT_PASSWORD`（输入时不显示字符，正常）。看到 `MariaDB [(none)]>` 就成功了，可以开始敲 SQL；`\q` 或 `exit` 退出。
+
+> MySQL 官方镜像把命令换成 `mysql`：`docker exec -it <容器名> mysql -uroot -p`。MariaDB 11 的 `mariadb` 客户端也兼容 `mysql` 命令。
+
+### 3.3 建库、建账号、授权（一次性）
 
 ```sql
-CREATE DATABASE IF NOT EXISTS dsh_kb CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-GRANT ALL PRIVILEGES ON dsh_kb.* TO 'dsh_kb'@'%';
+CREATE DATABASE IF NOT EXISTS `dsh_kb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE USER IF NOT EXISTS 'dsh_kb'@'%' IDENTIFIED BY '换一个强密码';
+
+GRANT ALL PRIVILEGES ON `dsh_kb`.* TO 'dsh_kb'@'%';
+
 FLUSH PRIVILEGES;
 ```
 
-插件首次同步会自己建表（`dsh_kb_knowledge`、`dsh_kb_revisions`、`dsh_kb_tombstones`、`dsh_kb_catalog`、`dsh_kb_meta`、`dsh_kb_attachments`），**不需要手动执行 CREATE 语句**；你只需要保证账号有 `CREATE` 或库已存在并授权。查看当前上限：
+- `@'%'` 表示允许从任意主机登录；只想允许自己电脑，就把 `%` 换成你的公网出口 IP。
+- 插件首次同步会用到 `CREATE TABLE`，`GRANT ALL ON dsh_kb.*` 已经包含；如果还想让插件自动建库，再执行：
+  `GRANT CREATE, GRANT OPTION ON *.* TO 'dsh_kb'@'%';`
+- 插件自己会建 `dsh_kb_knowledge` / `dsh_kb_revisions` / `dsh_kb_tombstones` / `dsh_kb_catalog` / `dsh_kb_meta` / `dsh_kb_attachments` 六张表，**不需要手动 CREATE**。
 
-```sql
-SHOW VARIABLES LIKE 'max_allowed_packet';
+### 3.4 确认账号能连上
+
+```sh
+# 在宿主机上（不是容器里）验证，密码换成刚设的
+mariadb -h 127.0.0.1 -P 53306 -u dsh_kb -p -e "SELECT 1"
 ```
 
-附件以文件本体（`LONGBLOB`）写进同一个库的 `dsh_kb_attachments` 表，所以还要确认服务端的 `max_allowed_packet` 不小于你的单个附件上限（默认 20MB，MariaDB 默认 `max_allowed_packet` 通常只有 16M，会被拒）。Docker 部署加一条启动参数，或写进 `conf.d`：
-
-```ini
-[mysqld]
-max_allowed_packet=64M
-```
-
-```yaml
-# docker-compose.yml 的 command 里追加
-      --max-allowed-packet=64M
-```
+连不上先看第八节排障。
 
 ## 四、加密传输
 
@@ -111,7 +123,47 @@ max_allowed_packet=64M
 | 附件没有上传 | 检查设置里的「默认推送附件」与库与连接里该连接的「附件同步」是否都开着；敏感条目的附件按设计不上传 |
 | 中文搜索搜不到 | 本机索引正在重建或关键词不足 3 字；短语不足 3 字会退化为子串匹配 |
 
-## 九、不用 Docker：systemd 直接跑 MariaDB
+## 九、用 Lucky 把数据库端口转到 443（域名 + HTTPS）
+
+先说清楚一件事：**MariaDB 不是 HTTP 服务，Lucky 的「Web 服务 / HTTPS 反向代理」不能代理它**。用 HTTPS 反代去套 MySQL 端口，客户端握手会直接失败。要让数据库走 443，必须用 Lucky 的 **TCP 端口转发**，它只做四层转发、不解析协议。
+
+### 9.1 什么时候需要
+
+- 服务器只开放 443（或公司/学校网络只放行 443），53306 出不去；
+- 已经有域名并解析到这台服务器。
+
+### 9.2 Lucky 里加一条 TCP 转发
+
+1. 打开 Lucky 管理页面（默认 `http://服务器IP:16601`，以你安装时的端口为准），登录。
+2. 左侧「端口转发」→「添加转发规则」。
+3. 填：
+   - **规则名称**：`dsh-kb`（随意）
+   - **监听地址**：`0.0.0.0`，**监听端口**：`443`
+   - **转发目标**：`127.0.0.1:53306`（Lucky 和 MariaDB 在同一台机器时）
+   - 协议选 **TCP**
+4. 保存并启用。确认 443 没有被 Lucky 的「Web 服务」或其它站点占用（同一端口只能有一个监听者）。
+5. 防火墙/安全组放行 `443/tcp`。
+
+> 如果 Lucky 自己要用 443 做 HTTPS 网站，就不能再拿 443 转发数据库。二选一，或者给数据库换一个不冲突的端口（比如 8443）再转发。
+
+### 9.3 插件里怎么填
+
+| 字段 | 值 |
+| --- | --- |
+| 主机 | 你的域名，如 `db.example.com` |
+| 端口 | `443` |
+| 用户名 / 密码 | 3.3 建的那个账号 |
+| TLS | 纯 TCP 转发**不加密**，保持关闭；想让链路加密，用 MariaDB 自己的证书（见第四节）并在插件里打开 TLS |
+
+### 9.4 安全提醒
+
+把数据库暴露到公网 443 等于把它交给全互联网扫描，务必：
+
+- 账号只授 `dsh_kb.*`，不要用 root；
+- 密码用长随机串；
+- 有条件就在 Lucky 上加 IP 白名单，或改用 WireGuard / SSH 隧道（`ssh -L 53306:127.0.0.1:53306 user@server`），比直接暴露端口安全得多。
+
+## 十、不用 Docker：systemd 直接跑 MariaDB
 
 ```sh
 # Debian / Ubuntu

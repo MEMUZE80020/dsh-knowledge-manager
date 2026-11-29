@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useRef } = React
 
     const PANEL_ID = 'dsh-knowledge-manager'
-    let KB_VERSION = '0.3.6'
+    let KB_VERSION = '0.3.5'
     const API = `${(typeof window !== 'undefined' && window.__KB_API_BASE__) || ''}/kb-api`
 
     let pendingSection = ''
@@ -996,6 +996,9 @@ window.__ModuleLoader__.load({
     }
 
     function SettingsGroup({ title, desc, children }) {
+      // A single child arrives as one element, not an array; spreading it throws
+      // "children is not iterable" and blanks the whole page.
+      const body = Array.isArray(children) ? children : children === undefined || children === null ? [] : [children]
       return h(
         'div',
         {
@@ -1026,7 +1029,7 @@ window.__ModuleLoader__.load({
           title,
         ),
         desc ? h('div', { style: { ...muted, marginBottom: 10 } }, desc) : null,
-        ...children,
+        ...body,
       )
     }
 
