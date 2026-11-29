@@ -14,6 +14,7 @@ export async function syncLibrary({
   remoteDb,
   manual = false,
   pushAttachments = true,
+  syncSensitive = false,
 }) {
   const cursor =
     store.meta.prepare('SELECT pulled_at AS pulledAt, pushed_at AS pushedAt FROM kb_cursor WHERE lib = ?').get(library) ?? {}
@@ -22,10 +23,10 @@ export async function syncLibrary({
   const run = async () => {
     // Snapshot local changes before pulling so rows just received from the
     // remote are not echoed straight back.
-    const outgoing = store.exportChanges(library, cursor.pushedAt ?? '')
+    const outgoing = store.exportChanges(library, cursor.pushedAt ?? '', { includeSensitive: syncSensitive })
     const files = pushAttachments ? store.exportAttachments(library, outgoing.knowledge.map((row) => row.id)) : []
     const pulled = await remote.pull(remoteDb, cursor.pulledAt ?? '')
-    const applied = await store.applyRemoteChanges(library, pulled)
+    const applied = await store.applyRemoteChanges(library, pulled, { acceptSensitive: syncSensitive })
     const pushedResult = await remote.push(remoteDb, { ...outgoing, attachments: files })
     const pushed = typeof pushedResult === 'object' && pushedResult !== null ? Number(pushedResult.pushed) || 0 : Number(pushedResult) || 0
     const attachmentsPushed =

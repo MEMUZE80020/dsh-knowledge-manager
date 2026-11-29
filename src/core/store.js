@@ -42,7 +42,7 @@ export class KnowledgeStore {
     this.libs = new Map()
     this.chain = Promise.resolve()
     this.settingsFile = null
-    this.settings = { version: 1, connections: {}, settings: {} }
+    this.settings = { version: 1, connections: {}, libraries: {}, settings: {} }
   }
 
   /** Serialize every write so concurrent sessions cannot interleave. */
@@ -1046,18 +1046,30 @@ export class KnowledgeStore {
   // ------------------------------------------------------------------ sync
 
   /** Rows a remote should receive: syncable only, newer than the cursor. */
-  exportChanges(library, sinceIso = '') {
+  exportChanges(library, sinceIso = '', { includeSensitive = false } = {}) {
     const db = this.#lib(library)
-    const rows = db
-      .prepare(
-        `SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt,
-                updated_at AS updatedAt, deleted
-         FROM knowledge
-         WHERE syncable = 1 AND updated_at > ? AND sensitivity IN ('safe')
-         ORDER BY updated_at`,
-      )
-      .all(sinceIso)
+    const rows = includeSensitive
+      ? db
+          .prepare(
+            `SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt,
+                    updated_at AS updatedAt, deleted
+             FROM knowledge
+             WHERE updated_at > ? AND deleted = 0
+             ORDER BY updated_at`,
+          )
+          .all(sinceIso)
+      : db
+          .prepare(
+            `SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt,
+                    updated_at AS updatedAt, deleted
+             FROM knowledge
+             WHERE syncable = 1 AND updated_at > ? AND sensitivity IN ('safe')
+             ORDER BY updated_at`,
+          )
+          .all(sinceIso)
     const tombstones = db.prepare('SELECT id, deleted_at AS deletedAt FROM tombstones WHERE deleted_at > ?').all(sinceIso)
+    if (includeSensitive) return { knowledge: rows, tombstones }
+    // Sensitive rows that were removed here must not leave a copy in the cloud.
     const hidden = db
       .prepare("SELECT id, updated_at AS deletedAt FROM knowledge WHERE syncable = 1 AND sensitivity = 'sensitive' AND updated_at > ?")
       .all(sinceIso)
@@ -1072,7 +1084,7 @@ export class KnowledgeStore {
    *   restores that version;
    * - remote tombstones only delete rows the remote actually owns.
    */
-  async applyRemoteChanges(library, { knowledge = [], tombstones = [] } = {}) {
+  async applyRemoteChanges(library, { knowledge = [], tombstones = [] } = {}, { acceptSensitive = false } = {}) {
     return this.run(() => {
       const db = this.#lib(library)
       let applied = 0
@@ -1080,8 +1092,12 @@ export class KnowledgeStore {
       let skipped = 0
 
       for (const remote of knowledge) {
+        if (!acceptSensitive && remote.sensitivity === 'sensitive') {
+          skipped += 1
+          continue
+        }
         const local = db.prepare('SELECT * FROM knowledge WHERE id = ?').get(remote.id)
-        if (local && local.sensitivity === 'sensitive') {
+        if (!acceptSensitive && local && local.sensitivity === 'sensitive') {
           skipped += 1
           continue
         }
@@ -1227,6 +1243,24 @@ export class KnowledgeStore {
   listBackups(library) {
     const rows = this.meta.prepare('SELECT path, covers_lib AS library, created_at AS createdAt, expires_at AS expiresAt FROM kb_backup ORDER BY created_at DESC').all()
     return library ? rows.filter((r) => r.library === library) : rows
+  }
+
+  /** Per-library switches live in the same file, under `libraries`. */
+  librarySetting(library, key, fallback = null) {
+    const entry = this.settings.libraries?.[library]
+    return entry && Object.prototype.hasOwnProperty.call(entry, key) ? entry[key] : fallback
+  }
+
+  setLibrarySetting(library, key, value) {
+    const entry = { ...(this.settings.libraries?.[library] || {}) }
+    entry[key] = value
+    this.settings.libraries = { ...(this.settings.libraries || {}), [library]: entry }
+    this.#persistSettings()
+    return this.listLibrarySettings(library)
+  }
+
+  listLibrarySettings(library) {
+    return { ...(this.settings.libraries?.[library] || {}) }
   }
 
   getSetting(key, fallback = null) {

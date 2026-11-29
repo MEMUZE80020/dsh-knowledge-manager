@@ -355,6 +355,11 @@ export function createApiHandler(getStore, options = {}) {
         if (path === 'connections') {
           return json(res, 200, { connections: store.listConnections() })
         }
+        if (path === 'library-settings') {
+          const lib = q.get('lib') || ''
+          if (!lib) return json(res, 400, { error: 'lib is required' })
+          return json(res, 200, { library: lib, settings: { syncSensitive: false, ...store.listLibrarySettings(lib) } })
+        }
         if (path === 'credential-status') {
           const id = q.get('id') || ''
           const row = store.getConnection(id)
@@ -710,6 +715,16 @@ export function createApiHandler(getStore, options = {}) {
           })
           const passwordSaved = Boolean(body.password) || Boolean(conn.hasPassword)
           return json(res, 200, { ok: true, connection: conn, passwordSaved, passwordStorage: 'local' })
+        }
+        if (path === 'library-settings') {
+          const lib = String(body.lib || '')
+          if (!lib) return json(res, 400, { error: 'lib is required' })
+          const allowed = ['syncSensitive']
+          for (const key of Object.keys(body.settings || {})) {
+            if (!allowed.includes(key)) continue
+            store.setLibrarySetting(lib, key, body.settings[key] === true)
+          }
+          return json(res, 200, { ok: true, library: lib, settings: { syncSensitive: false, ...store.listLibrarySettings(lib) } })
         }
         if (path === 'connect/attachments') {
           const conn = await store.setConnectionAttachments(body.id, body.enabled !== false)

@@ -859,6 +859,7 @@ window.__ModuleLoader__.load({
     function LibsPage({ onConnect, onSettings }) {
       const { data } = useApi('state')
       const [conns, setConns] = useState([])
+      const [librarySettings, setLibrarySettings] = useState(null)
       const loadConns = () => fetch(`${API}/connections`).then((r) => r.json()).then((d) => setConns(d.connections || [])).catch(() => {})
       useEffect(() => {
         loadConns()
@@ -881,9 +882,74 @@ window.__ModuleLoader__.load({
         ...(data?.libraries ?? []).map((lib) =>
           h(
             'div',
-            { key: lib.library, style: card },
-            h('div', { style: { fontWeight: 600 } }, lib.library),
-            h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            { key: lib.library, style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+            h(
+              'div',
+              { style: { flex: 1, minWidth: 160 } },
+              h('div', { style: { fontWeight: 600 } }, lib.library),
+              h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            ),
+            lib.library === 'dsh-main'
+              ? null
+              : h('button', { style: btn, onClick: () => setLibrarySettings(lib.library) }, '设置'),
+          ),
+        ),
+        librarySettings ? h(LibrarySettingsDialog, { library: librarySettings, onClose: () => setLibrarySettings(null) }) : null,
+      )
+    }
+
+    function LibrarySettingsDialog({ library, onClose }) {
+      const [form, setForm] = useState(null)
+      const [advanced, setAdvanced] = useState(false)
+      const [saved, setSaved] = useState(false)
+      useEffect(() => {
+        fetch(`${API}/library-settings?lib=${encodeURIComponent(library)}`)
+          .then((r) => r.json())
+          .then((data) => setForm({ syncSensitive: Boolean(data?.settings?.syncSensitive) }))
+          .catch(() => setForm({ syncSensitive: false }))
+      }, [library])
+      const save = async () => {
+        await post('library-settings', { lib: library, settings: form })
+        setSaved(true)
+        setTimeout(() => setSaved(false), 1500)
+      }
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 460, maxWidth: '92vw', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, `库设置 · ${library}`),
+          h('div', { style: muted }, '只影响这个云端库；默认值都是关闭。'),
+          !form
+            ? h('div', { style: muted }, '加载中…')
+            : h(
+                'div',
+                null,
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => setAdvanced(!advanced) }, advanced ? '收起高级设置' : '高级设置'),
+                advanced
+                  ? h(
+                      'div',
+                      { style: { marginTop: 10, paddingTop: 10, borderTop: hair, display: 'flex', flexDirection: 'column', gap: 8 } },
+                      h(
+                        'label',
+                        { style: { display: 'flex', gap: 8, alignItems: 'flex-start', cursor: 'pointer' } },
+                        h('input', { type: 'checkbox', checked: Boolean(form.syncSensitive), onChange: (e) => setForm({ ...form, syncSensitive: e.target.checked }) }),
+                        h(
+                          'span',
+                          null,
+                          h('div', null, '同步敏感数据'),
+                          h('div', { style: muted }, '开启后，这个库里标为敏感 / 疑似的条目和附件也会上传到云端。默认关闭；只对当前库生效，不能批量设置。'),
+                        ),
+                      ),
+                    )
+                  : null,
+              ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 } },
+            h('button', { style: btn, onClick: onClose }, '关闭'),
+            h('button', { style: btnPrimary, disabled: !form, onClick: save }, saved ? '已保存' : '保存'),
           ),
         ),
       )

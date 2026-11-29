@@ -12,7 +12,7 @@ export function settingsFilePath(homeDir) {
   return join(homeDir, '.dsh', 'dsh-knowledge-manager.json')
 }
 
-const EMPTY = () => ({ version: 1, updatedAt: new Date().toISOString(), connections: {}, settings: {} })
+const EMPTY = () => ({ version: 1, updatedAt: new Date().toISOString(), connections: {}, libraries: {}, settings: {} })
 
 function normalize(raw) {
   const base = EMPTY()
@@ -21,6 +21,7 @@ function normalize(raw) {
     version: Number(raw.version) || 1,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
     connections: raw.connections && typeof raw.connections === 'object' ? { ...raw.connections } : {},
+    libraries: raw.libraries && typeof raw.libraries === 'object' ? { ...raw.libraries } : {},
     settings: raw.settings && typeof raw.settings === 'object' ? { ...raw.settings } : {},
     ...(raw.migration && typeof raw.migration === 'object' ? { migration: { ...raw.migration } } : {}),
   }
