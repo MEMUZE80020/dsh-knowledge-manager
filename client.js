@@ -455,12 +455,11 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
-          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, cursor: 'zoom-out' },
-          onClick: onClose,
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 },
         },
         h(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }, onClick: (event) => event.stopPropagation() },
+          { style: { display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' } },
           h('img', {
             src: attachmentUrl(library, item.id, true),
             alt: item.name,
@@ -468,6 +467,7 @@ window.__ModuleLoader__.load({
             style: { maxWidth: '90vw', maxHeight: '82vh', borderRadius: 8, background: '#fff', cursor: 'default' },
           }),
           h('div', { style: { color: '#fff', fontSize: 12, opacity: 0.85 } }, `${item.name} · ${fmtBytes(item.bytes)} · 右键可另存，Esc 关闭`),
+          h('button', { style: { ...btn, background: 'rgba(255,255,255,.14)', borderColor: 'rgba(255,255,255,.35)', color: '#fff' }, onClick: onClose }, '关闭'),
         ),
       )
     }
@@ -865,7 +865,7 @@ window.__ModuleLoader__.load({
       const rows = state?.queue ?? []
       return h(
         'div',
-        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onClose },
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
         h(
           'div',
           { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 560, maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', border: hair, display: 'flex', flexDirection: 'column', gap: 8 }, onClick: (e) => e.stopPropagation() },
@@ -1294,7 +1294,7 @@ window.__ModuleLoader__.load({
       if (!onClose) return body
       return h(
         'div',
-        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onClose },
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
         h(
           'div',
           { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 720, maxWidth: '96vw', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
@@ -1492,7 +1492,7 @@ window.__ModuleLoader__.load({
       const busy = value.trim().length === 0
       return h(
         'div',
-        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onCancel },
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
         h(
           'div',
           { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 420, maxWidth: '92vw', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
