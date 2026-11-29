@@ -45,16 +45,26 @@ function attachmentMime(name) {
 }
 
 
-/** A light summary of an archive for the preview tree (no attachment bytes). */
+/** A summary of an archive for the preview tree (no attachment bytes). */
 function summarizeArchive(archive) {
   const libraries = (archive?.libraries ?? []).map((lib) => {
     const entries = (lib.entries ?? []).map((entry) => ({
       id: entry.id,
       title: entry.title ?? '',
+      body: entry.body ?? '',
       tags: entry.tags ?? '',
+      tier: entry.tier ?? 'tentative',
       sensitivity: entry.sensitivity ?? 'safe',
+      source: entry.source ?? '',
+      version: entry.version ?? 1,
+      deleted: Number(entry.deleted) === 1,
+      createdAt: entry.created_at ?? entry.createdAt ?? '',
       updatedAt: entry.updated_at ?? entry.updatedAt ?? '',
-      snippet: String(entry.body ?? '').slice(0, 160),
+      operatedAt: entry.operated_at ?? entry.operatedAt ?? '',
+      attachments: (lib.attachments ?? [])
+        .filter((att) => att.knowledgeId === entry.id)
+        .map((att) => ({ name: att.name ?? '', bytes: Number(att.bytes) || 0, sha256: att.sha256 ?? '' })),
+      revisions: (lib.revisions ?? []).filter((rev) => rev.knowledge_id === entry.id).length,
     }))
     return {
       name: lib.name,

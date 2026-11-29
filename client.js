@@ -1193,61 +1193,109 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function highlightText(text, needle) {
+      const source = String(text ?? '')
+      const term = String(needle ?? '').trim()
+      if (!term) return source
+      const lower = source.toLowerCase()
+      const target = term.toLowerCase()
+      const parts = []
+      let index = 0
+      let key = 0
+      while (index < source.length) {
+        const hit = lower.indexOf(target, index)
+        if (hit < 0) break
+        if (hit > index) parts.push(source.slice(index, hit))
+        parts.push(h('mark', { key: `hl-${key++}`, style: { background: '#ffe97a', color: 'inherit', padding: 0 } }, source.slice(hit, hit + target.length)))
+        index = hit + target.length
+      }
+      parts.push(source.slice(index))
+      return parts.length ? parts : source
+    }
+
     function ArchivePreview({ preview, onClose }) {
       const [q, setQ] = useState('')
-      const [open, setOpen] = useState(() => Object.fromEntries(((preview?.libraries) || []).map((lib) => [lib.name, true])))
+      const [openLibs, setOpenLibs] = useState({})
+      const [openEntries, setOpenEntries] = useState({})
       const needle = q.trim().toLowerCase()
-      const libraries = (preview?.libraries ?? []).map((lib) => ({
-        ...lib,
-        entries: (lib.entries ?? []).filter((entry) =>
-          !needle ||
-          String(entry.title).toLowerCase().includes(needle) ||
-          String(entry.tags).toLowerCase().includes(needle) ||
-          String(entry.snippet).toLowerCase().includes(needle),
-        ),
-      }))
-      const shown = libraries.reduce((n, lib) => n + lib.entries.length, 0)
-      const body = h(
+      const matches = (entry) => {
+        if (!needle) return true
+        return [entry.title, entry.tags, entry.body, ...(entry.attachments || []).map((att) => att.name)]
+          .some((value) => String(value || '').toLowerCase().includes(needle))
+      }
+      const libraries = (preview?.libraries ?? []).map((lib) => ({ ...lib, entries: (lib.entries ?? []).filter(matches) }))
+      const visibleLibs = needle ? libraries.filter((lib) => lib.entries.length) : libraries
+      const shown = visibleLibs.reduce((n, lib) => n + lib.entries.length, 0)
+      const badge = (text, background) => h('span', { style: { background, color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, text)
+      const tree = h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-        h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索标题 / 标签 / 内容…', style: input }),
-        h('div', { style: muted }, note()),
-        ...(libraries.length
-          ? libraries.map((lib) =>
-              h('div', { key: lib.name, style: { borderTop: hair, paddingTop: 6 } },
-                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-                  h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12 }, onClick: () => setOpen((prev) => ({ ...prev, [lib.name]: !(prev[lib.name] ?? needle !== '') })) }, open[lib.name] ?? needle !== '' ? '▾' : '▸'),
+        { style: { height: '60vh', overflow: 'auto', border: hair, borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 } },
+        ...(visibleLibs.length
+          ? visibleLibs.map((lib) => {
+              const expanded = openLibs[lib.name] ?? true
+              return h('div', { key: lib.name, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', cursor: 'pointer' }, onClick: () => setOpenLibs((prev) => ({ ...prev, [lib.name]: !expanded })) },
+                  h('span', { style: { width: 14 } }, expanded ? '▾' : '▸'),
                   h('span', { style: { fontWeight: 600 } }, lib.name),
                   h('span', { style: muted }, `${lib.entries.length} 条 · 附件 ${lib.counts.attachments} · 修订 ${lib.counts.revisions} · 墓碑 ${lib.counts.tombstones}`),
                 ),
-                (open[lib.name] ?? needle !== '')
-                  ? h('div', { style: { marginLeft: 22, display: 'flex', flexDirection: 'column', gap: 2 } },
+                expanded
+                  ? h('div', { style: { marginLeft: 18, display: 'flex', flexDirection: 'column', gap: 2 } },
                       ...(lib.entries.length
-                        ? lib.entries.slice(0, 300).map((entry) =>
-                            h('div', { key: entry.id, style: { ...muted, display: 'flex', gap: 6, alignItems: 'baseline' } },
-                              h('span', { style: { color: entry.sensitivity === 'sensitive' ? '#c0392b' : entry.sensitivity === 'uncertain' ? '#d9a52f' : 'inherit' } }, '•'),
-                              h('span', { style: { flex: 1, minWidth: 0 } }, entry.title || '（无标题）'),
-                              entry.tags ? h('span', { style: { opacity: 0.5, fontSize: 11 } }, entry.tags) : null,
-                            ),
-                          )
+                        ? lib.entries.slice(0, 500).map((entry) => {
+                            const opened = openEntries[entry.id] ?? Boolean(needle)
+                            return h('div', { key: entry.id, style: { borderTop: hair, paddingTop: 3 } },
+                              h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline', cursor: 'pointer', flexWrap: 'wrap' }, onClick: () => setOpenEntries((prev) => ({ ...prev, [entry.id]: !opened })) },
+                                h('span', { style: { width: 12 } }, opened ? '▾' : '▸'),
+                                h('span', { style: { flex: 1, minWidth: 0 } }, highlightText(entry.title || '（无标题）', q)),
+                                entry.deleted ? badge('已删除', '#8a8a8a') : null,
+                                entry.sensitivity === 'sensitive' ? badge('敏感', '#c0392b') : entry.sensitivity === 'uncertain' ? badge('疑似', '#d9a52f') : null,
+                                entry.tier === 'accepted' ? badge('已认可', '#2e9a6a') : null,
+                              ),
+                              opened
+                                ? h('div', { style: { marginLeft: 18, display: 'flex', flexDirection: 'column', gap: 4, paddingBottom: 6 } },
+                                    h('div', { style: { ...muted, display: 'flex', gap: 12, flexWrap: 'wrap' } },
+                                      h('span', null, `创建 ${String(entry.createdAt || '—').slice(0, 19)}`),
+                                      h('span', null, `修改 ${String(entry.updatedAt || '—').slice(0, 19)}`),
+                                      h('span', null, `操作 ${String(entry.operatedAt || '—').slice(0, 19)}`),
+                                      h('span', null, `来源 ${entry.source || '—'}`),
+                                      h('span', null, `版本 v${entry.version}`),
+                                    ),
+                                    entry.tags ? h('div', { style: muted }, `标签：${highlightText(entry.tags, q)}`) : null,
+                                    h('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, highlightText(entry.body || '（没有正文）', q)),
+                                    entry.attachments?.length
+                                      ? h('div', { style: { ...muted, display: 'flex', flexDirection: 'column', gap: 2 } },
+                                          h('div', null, `附件（${entry.attachments.length}）`),
+                                          ...entry.attachments.map((att) => h('div', { key: att.name }, `${att.name} · ${fmtBytes(att.bytes)}`)),
+                                        )
+                                      : h('div', { style: muted }, '没有附件'),
+                                    entry.revisions ? h('div', { style: muted }, `历史版本 ${entry.revisions} 个`) : null,
+                                    entry.deleted ? h('div', { style: { ...muted, color: '#c0392b' } }, '这条在导入文件里是已删除状态') : null,
+                                  )
+                                : null,
+                            )
+                          })
                         : [h('div', { key: 'none', style: muted }, needle ? '没有匹配的条目' : '这个库没有条目')]),
                     )
                   : null,
-              ),
-            )
-          : [h('div', { key: 'none', style: muted }, '文件里没有库')]),
+              )
+            })
+          : [h('div', { key: 'none', style: muted }, preview ? '文件里没有库' : '加载预览…')]),
       )
-      function note() {
-        if (!preview) return '加载预览…'
-        return `共 ${preview.libraries.length} 个库、${preview.total} 条知识${needle ? `，匹配 ${shown} 条` : ''}${preview.exportedAt ? ` · 导出时间 ${String(preview.exportedAt).slice(0, 19)}` : ''}`
-      }
+      const body = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索标题 / 标签 / 正文 / 附件名…', style: input }),
+        h('div', { style: muted }, preview ? `共 ${preview.libraries.length} 个库、${preview.total} 条知识${needle ? `，匹配 ${shown} 条` : ''}${preview.exportedAt ? ` · 导出时间 ${String(preview.exportedAt).slice(0, 19)}` : ''}` : '加载预览…'),
+        tree,
+      )
       if (!onClose) return body
       return h(
         'div',
         { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onClose },
         h(
           'div',
-          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 620, maxWidth: '94vw', maxHeight: '84vh', overflow: 'auto', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 720, maxWidth: '96vw', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
           h('div', { style: { fontWeight: 600, fontSize: 15 } }, '备份内容预览'),
           body,
           h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { style: btn, onClick: onClose }, '关闭')),
