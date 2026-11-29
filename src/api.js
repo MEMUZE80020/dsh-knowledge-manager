@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMysqlRemote, remotePrefixFor } from './core/remote.js'
 import { MAIN_LIBRARY } from './core/paths.js'
+import { decodeArchive, encodeArchive } from './core/archive-format.js'
 import { homedir } from 'node:os'
 import { syncAllLibraries } from './core/sync-all.js'
 
@@ -358,11 +359,10 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, { connections: store.listConnections() })
         }
         if (path === 'export') {
-          const archive = store.exportArchive()
-          const body = JSON.stringify(archive)
+          const body = encodeArchive(store.exportArchive())
           res.writeHead(200, {
-            'content-type': 'application/json; charset=utf-8',
-            'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`dsh-knowledge-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.dsht.json`)}`,
+            'content-type': 'application/octet-stream',
+            'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(`dsh-knowledge-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.dshk`)}`,
             'cache-control': 'no-store',
           })
           return res.end(body)
@@ -375,7 +375,7 @@ export function createApiHandler(getStore, options = {}) {
             const data = readFileSync(file)
             res.writeHead(200, {
               'content-type': 'application/json; charset=utf-8',
-              'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.split(/[\/]/).pop() || 'backup.json')}`,
+              'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.split(/[\/]/).pop() || 'backup.dshk')}`,
               'cache-control': 'no-store',
             })
             return res.end(data)
@@ -701,10 +701,17 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, { restored })
         }
         if (path === 'import') {
-          const archive = body.archive
+          let archive = body.archive
+          if (!archive && body.dataBase64) {
+            try {
+              archive = decodeArchive(Buffer.from(String(body.dataBase64), 'base64'))
+            } catch (error) {
+              return json(res, 200, { ok: false, error: `无法解析导入文件：${String(error?.message ?? error)}` })
+            }
+          }
           const mode = String(body.mode || 'merge')
           if (!archive || archive.format !== 'dsh-knowledge-archive') return json(res, 200, { ok: false, error: '不是本插件导出的数据文件' })
-          const label = String(body.filename || '导入').replace(/\.dsht\.json$/i, '').replace(/-备份$/, '')
+          const label = String(body.filename || '导入').replace(/\.(dshk|dsht\.json|json)$/i, '').replace(/-备份$/, '')
           const backup = store.createBackup(label)
           const stats = await store.importArchive(archive, mode)
           return json(res, 200, { ok: true, backup, stats })

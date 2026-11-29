@@ -1130,7 +1130,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ImportDialog({ filename, archive, onClose, onDone }) {
+    function ImportDialog({ filename, dataBase64, archive, onClose, onDone }) {
       const MODES = [
         { key: 'replace', label: '替换', hint: '删除本机现有全部内容，再写入导入文件' },
         { key: 'overwrite', label: '覆盖', hint: '多出的内容导入；相同的内容以导入文件为准，不比较时间' },
@@ -1143,7 +1143,7 @@ window.__ModuleLoader__.load({
       const [done, setDone] = useState(null)
       const [error, setError] = useState('')
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-      const base = String(filename || '导入').replace(/\.dsht\.json$/i, '')
+      const base = String(filename || '导入').replace(/\.(dshk|dsht\.json|json)$/i, '')
       const backupName = `${stamp}-${base}-备份`
       useEffect(() => {
         if (running || done) return undefined
@@ -1160,7 +1160,7 @@ window.__ModuleLoader__.load({
         setRunning(true)
         setError('')
         try {
-          const res = await post('import', { filename, archive, mode })
+          const res = await post('import', { filename, dataBase64, archive, mode })
           if (!res?.ok) {
             setError(res?.error || '导入失败')
             setRunning(false)
@@ -1237,50 +1237,97 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => {
+          const bytes = new Uint8Array(reader.result)
+          let binary = ''
+          const step = 0x8000
+          for (let i = 0; i < bytes.length; i += step) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + step))
+          }
+          resolve(btoa(binary))
+        }
+        reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+        reader.readAsArrayBuffer(file)
+      })
+    }
+
     function DataTools({ onClear, clearMsg }) {
-      const [backups, setBackups] = useState([])
+      const [msg, setMsg] = useState('')
+      const [pending, setPending] = useState(null)
+      const pickFile = async (event) => {
+        const file = event.target.files?.[0]
+        event.target.value = ''
+        if (!file) return
+        try {
+          const dataBase64 = await fileToBase64(file)
+          setPending({ filename: file.name, dataBase64 })
+        } catch (e) {
+          setMsg(`无法读取：${e?.message || e}`)
+        }
+      }
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+          h('a', { href: `${API}/export`, download: 'dsh-knowledge.dshk', style: { ...btn, textDecoration: 'none', color: 'inherit' } }, '导出全部数据'),
+          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入数据', h('input', { type: 'file', accept: '.dshk,application/octet-stream,application/json', style: { display: 'none' }, onChange: pickFile })),
+          h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: onClear }, '清除插件全部数据'),
+        ),
+        h('div', { style: muted }, '导出是单个 .dshk 文件，包含所有库、表结构、条目与附件；导出不会产生备份记录。备份的管理在「同步与备份」页。'),
+        msg ? h('div', { style: muted }, msg) : null,
+        clearMsg ? h('div', { style: muted }, clearMsg) : null,
+        pending
+          ? h(ImportDialog, {
+              filename: pending.filename,
+              dataBase64: pending.dataBase64,
+              onClose: () => setPending(null),
+              onDone: () => setPending(null),
+            })
+          : null,
+      )
+    }
+
+    function BackupPanel() {
+      const [rows, setRows] = useState([])
+      const [page, setPage] = useState(0)
+      const [selected, setSelected] = useState([])
       const [msg, setMsg] = useState('')
       const [busy, setBusy] = useState('')
-      const [pending, setPending] = useState(null)
-      const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setBackups(d.backups || [])).catch(() => {})
+      const PAGE = 10
+      const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setRows(d.backups || [])).catch(() => {})
       useEffect(() => { load() }, [])
-      const backupNow = async () => {
-        setBusy('backup')
+      const pages = Math.max(1, Math.ceil(rows.length / PAGE))
+      const view = rows.slice(page * PAGE, page * PAGE + PAGE)
+      const toggle = (path) => setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]))
+      const toggleAll = () => setSelected(view.every((r) => selected.includes(r.path)) ? selected.filter((p) => !view.some((r) => r.path === p)) : [...new Set([...selected, ...view.map((r) => r.path)])])
+      const removeOne = async (backup) => {
+        if (!window.confirm(`删除备份 ${String(backup.path).split(/[\\/]/).pop()}？`)) return
+        await post('backup/delete', { path: backup.path })
+        setSelected((prev) => prev.filter((p) => p !== backup.path))
+        load()
+      }
+      const removeSelected = async () => {
+        if (!selected.length) return
+        if (!window.confirm(`删除选中的 ${selected.length} 个备份？`)) return
+        setBusy('delete')
         try {
-          const res = await post('backup/create', { label: '手动' })
-          setMsg(res?.ok ? `已创建备份：${res.backup?.name || ''}` : '备份失败')
+          for (const path of selected) await post('backup/delete', { path })
+          setSelected([])
+          setMsg(`已删除 ${selected.length} 个备份`)
           load()
-        } catch (e) {
-          setMsg(`备份失败：${e?.message || e}`)
         } finally {
           setBusy('')
         }
       }
-      const pickFile = (event) => {
-        const file = event.target.files?.[0]
-        event.target.value = ''
-        if (!file) return
-        const reader = new FileReader()
-        reader.onload = () => {
-          try {
-            const archive = JSON.parse(String(reader.result || '{}'))
-            if (archive.format !== 'dsh-knowledge-archive') throw new Error('不是本插件导出的数据文件')
-            setPending({ filename: file.name, archive })
-          } catch (e) {
-            setMsg(`无法读取：${e?.message || e}`)
-          }
-        }
-        reader.readAsText(file)
-      }
       const rename = async (backup) => {
-        const name = window.prompt('新的备份名（不含 .json）', String(backup.path).split(/[\\/]/).pop().replace(/\.json$/, ''))
+        const name = window.prompt('新的备份名（不含 .dshk）', String(backup.path).split(/[\\/]/).pop().replace(/\.dshk$/, ''))
         if (!name) return
         await post('backup/rename', { path: backup.path, name })
-        load()
-      }
-      const remove = async (backup) => {
-        if (!window.confirm(`删除备份 ${String(backup.path).split(/[\\/]/).pop()}？`)) return
-        await post('backup/delete', { path: backup.path })
         load()
       }
       const restore = async (backup) => {
@@ -1297,32 +1344,33 @@ window.__ModuleLoader__.load({
       }
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-        h(
-          'div',
-          { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-          h('button', { style: btn, disabled: busy === 'backup', onClick: backupNow }, busy === 'backup' ? '备份中…' : '立即备份'),
-          h('a', { href: `${API}/export`, download: 'dsh-knowledge.dsht.json', style: { ...btn, textDecoration: 'none', color: 'inherit' } }, '导出全部数据'),
-          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入数据', h('input', { type: 'file', accept: 'application/json,.json', style: { display: 'none' }, onChange: pickFile })),
-          h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: onClear }, '清除全部数据'),
+        { style: card },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('div', { style: { fontWeight: 600, flex: 1 } }, `备份（${rows.length}）`),
+          h('button', { style: btn, onClick: toggleAll }, view.length && view.every((r) => selected.includes(r.path)) ? '取消本页' : '全选本页'),
+          h('button', { style: btn, disabled: !selected.length || busy === 'delete', onClick: removeSelected }, `删除所选（${selected.length}）`),
         ),
         msg ? h('div', { style: muted }, msg) : null,
-        h('div', { style: { fontWeight: 600, marginTop: 4 } }, `备份（${backups.length}）`),
-        ...(backups.length
-          ? backups.slice(0, 20).map((backup) =>
+        ...(view.length
+          ? view.map((backup) =>
               h(
                 'div',
                 { key: backup.path, style: { ...muted, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderTop: hair, paddingTop: 6 } },
-                h('span', { style: { flex: 1, minWidth: 160, wordBreak: 'break-all' } }, `${String(backup.path).split(/[\\/]/).pop()} · ${String(backup.createdAt).slice(0, 19)}`),
+                h('input', { type: 'checkbox', checked: selected.includes(backup.path), onChange: () => toggle(backup.path) }),
+                h('span', { style: { flex: 1, minWidth: 160, wordBreak: 'break-all' } }, String(backup.path).split(/[\\/]/).pop()),
+                h('span', null, String(backup.createdAt).slice(0, 19)),
                 h('a', { href: `${API}/backup/download?path=${encodeURIComponent(backup.path)}`, download: true, style: { ...btn, textDecoration: 'none', color: 'inherit', padding: '2px 8px', fontSize: 12 } }, '下载'),
                 h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => rename(backup) }, '重命名'),
                 h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, disabled: busy === 'restore', onClick: () => restore(backup) }, '回滚'),
-                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => remove(backup) }, '删除'),
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => removeOne(backup) }, '删除'),
               ),
             )
-          : [h('div', { key: 'none', style: muted }, '还没有备份；点「立即备份」创建')]),
-        clearMsg ? h('div', { style: muted }, clearMsg) : null,
-        pending ? h(ImportDialog, { filename: pending.filename, archive: pending.archive, onClose: () => setPending(null), onDone: () => { setPending(null); load() } }) : null,
+          : [h('div', { key: 'none', style: muted }, '还没有备份；导入数据时才会自动生成')]),
+        h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } },
+          h('button', { style: btn, disabled: page <= 0, onClick: () => setPage((p) => Math.max(0, p - 1)) }, '上一页'),
+          h('span', { style: muted }, `${page + 1} / ${pages}`),
+          h('button', { style: btn, disabled: page >= pages - 1, onClick: () => setPage((p) => Math.min(pages - 1, p + 1)) }, '下一页'),
+        ),
       )
     }
 
@@ -1522,7 +1570,8 @@ window.__ModuleLoader__.load({
             ? data.queue.map((row) => h('div', { key: row.createdAt, style: muted }, `${row.lib} · ${row.op} · 尝试 ${row.attempts} · ${row.lastError}`))
             : [h('div', { key: 'empty', style: muted }, '没有待处理项')]),
         ),
-        h('div', { style: card }, h('div', { style: { fontWeight: 600 } }, `备份（${data?.backups?.length ?? 0}）`), ...(data?.backups ?? []).slice(0, 10).map((b) => h('div', { key: b.path, style: { ...muted, display: 'flex', gap: 8, alignItems: 'center' } }, h('span', { style: { flex: 1 } }, `${b.library} · ${String(b.createdAt).slice(0, 19)}`), h('button', { style: btn, onClick: async () => { await post('restore-backup', { path: b.path }); reload() } }, '回滚')))), 
+        h(BackupPanel),
+
       )
     }
 

@@ -123,6 +123,7 @@ export function createMysqlRemote(options) {
       hash VARCHAR(64) NOT NULL DEFAULT '',
       created_at DATETIME(3) NOT NULL,
       updated_at DATETIME(3) NOT NULL,
+      operated_at DATETIME(3) NULL,
       deleted TINYINT NOT NULL DEFAULT 0,
       INDEX updated_at (updated_at)
     )`)
@@ -139,7 +140,8 @@ export function createMysqlRemote(options) {
     await conn.query(`CREATE TABLE IF NOT EXISTS ${t} (
       id VARCHAR(64) PRIMARY KEY,
       deleted_at DATETIME(3) NOT NULL,
-      deleted_by VARCHAR(64) NOT NULL DEFAULT ''
+      deleted_by VARCHAR(64) NOT NULL DEFAULT '',
+      operated_at DATETIME(3) NULL
     )`)
     await conn.query(`CREATE TABLE IF NOT EXISTS ${c} (
       table_name VARCHAR(64) PRIMARY KEY,
@@ -182,6 +184,17 @@ export function createMysqlRemote(options) {
       )
       const count = Number((info && info[0] && (info[0].n ?? Object.values(info[0])[0])) || 0)
       if (!count) await conn.query(`ALTER TABLE ${ident(table)} ADD COLUMN ${ddl}`)
+    }
+    for (const [columnTable, column] of [
+      [`${prefix}knowledge`, 'operated_at'],
+      [`${prefix}tombstones`, 'operated_at'],
+    ]) {
+      const [info] = await conn.query(
+        'SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+        [columnTable, column],
+      )
+      const count = Number((info && info[0] && (info[0].n ?? Object.values(info[0])[0])) || 0)
+      if (!count) await conn.query(`ALTER TABLE ${ident(columnTable)} ADD COLUMN ${column} DATETIME(3) NULL`)
     }
   }
 
@@ -272,11 +285,11 @@ export function createMysqlRemote(options) {
     }
     await conn.query(`USE ${ident(db)}`)
     const [rows] = sinceIso
-      ? await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt FROM ${ident(`${prefix}knowledge`)} WHERE updated_at > ?`, [new Date(sinceIso)])
-      : await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt FROM ${ident(`${prefix}knowledge`)}`)
+      ? await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt FROM ${ident(`${prefix}knowledge`)} WHERE operated_at > ?`, [new Date(sinceIso)])
+      : await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt FROM ${ident(`${prefix}knowledge`)}`)
     const [stones] = sinceIso
-      ? await conn.query(`SELECT id, deleted_at AS deletedAt FROM ${ident(`${prefix}tombstones`)} WHERE deleted_at > ?`, [new Date(sinceIso)])
-      : await conn.query(`SELECT id, deleted_at AS deletedAt FROM ${ident(`${prefix}tombstones`)}`)
+      ? await conn.query(`SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM ${ident(`${prefix}tombstones`)} WHERE operated_at > ?`, [new Date(sinceIso)])
+      : await conn.query(`SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM ${ident(`${prefix}tombstones`)}`)
     let attachments = []
     try {
       const table = ident(`${prefix}attachments`)
@@ -320,8 +333,13 @@ export function createMysqlRemote(options) {
         ...row,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
+        operatedAt: row.operatedAt ? new Date(row.operatedAt).toISOString() : new Date(row.updatedAt).toISOString(),
       })),
-      tombstones: stones.map((row) => ({ id: row.id, deletedAt: new Date(row.deletedAt).toISOString() })),
+      tombstones: stones.map((row) => ({
+        id: row.id,
+        deletedAt: new Date(row.deletedAt).toISOString(),
+        operatedAt: row.operatedAt ? new Date(row.operatedAt).toISOString() : new Date(row.deletedAt).toISOString(),
+      })),
       attachments,
     }
   }
@@ -332,10 +350,11 @@ export function createMysqlRemote(options) {
     let pushed = 0
     for (const row of changes.knowledge ?? []) {
       await conn.query(
-        `INSERT INTO ${ident(`${prefix}knowledge`)}(id, title, body, tags, tier, sensitivity, version, hash, created_at, updated_at, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO ${ident(`${prefix}knowledge`)}(id, title, body, tags, tier, sensitivity, version, hash, created_at, updated_at, operated_at, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE title = VALUES(title), body = VALUES(body), tags = VALUES(tags), tier = VALUES(tier),
-           sensitivity = VALUES(sensitivity), version = VALUES(version), hash = VALUES(hash), updated_at = VALUES(updated_at)`,
+           sensitivity = VALUES(sensitivity), version = VALUES(version), hash = VALUES(hash), updated_at = VALUES(updated_at),
+           operated_at = VALUES(operated_at)`,
         [
           row.id,
           row.title,
@@ -347,6 +366,7 @@ export function createMysqlRemote(options) {
           row.hash,
           new Date(row.createdAt),
           new Date(row.updatedAt),
+          new Date(row.operatedAt || row.updatedAt),
           0,
         ],
       )
@@ -354,9 +374,9 @@ export function createMysqlRemote(options) {
     }
     for (const stone of changes.tombstones ?? []) {
       await conn.query(
-        `INSERT INTO ${ident(`${prefix}tombstones`)}(id, deleted_at, deleted_by) VALUES (?, ?, 'local')
-         ON DUPLICATE KEY UPDATE deleted_at = VALUES(deleted_at)`,
-        [stone.id, new Date(stone.deletedAt)],
+        `INSERT INTO ${ident(`${prefix}tombstones`)}(id, deleted_at, deleted_by, operated_at) VALUES (?, ?, 'local', ?)
+         ON DUPLICATE KEY UPDATE deleted_at = VALUES(deleted_at), operated_at = VALUES(operated_at)`,
+        [stone.id, new Date(stone.deletedAt), new Date(stone.operatedAt || stone.deletedAt)],
       )
       await conn.query(`UPDATE ${ident(`${prefix}knowledge`)} SET deleted = 1 WHERE id = ?`, [stone.id])
     }

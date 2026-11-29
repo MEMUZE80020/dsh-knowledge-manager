@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS knowledge (
   hash          TEXT NOT NULL DEFAULT '',
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL,
+  operated_at   TEXT NOT NULL DEFAULT '',
   flagged_modified INTEGER NOT NULL DEFAULT 0,
   deleted       INTEGER NOT NULL DEFAULT 0
 );
@@ -40,7 +41,8 @@ CREATE TABLE IF NOT EXISTS revisions (
 CREATE TABLE IF NOT EXISTS tombstones (
   id         TEXT PRIMARY KEY,
   deleted_at TEXT NOT NULL,
-  deleted_by TEXT NOT NULL DEFAULT ''
+  deleted_by TEXT NOT NULL DEFAULT '',
+  operated_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS attachments (

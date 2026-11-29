@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { loadSettingsFile, saveSettingsFile } from './settings-file.js'
+import { ARCHIVE_EXTENSION, decodeArchive, encodeArchive } from './archive-format.js'
 import { LIB_SCHEMA, META_SCHEMA } from './schema.js'
 import {
   DEFAULT_ROOT,
@@ -93,6 +94,7 @@ export class KnowledgeStore {
       this.#openLib(MAIN_LIBRARY)
       this.pruneEmptyLibraries()
       this.pruneQueue()
+      this.convertLegacyBackups()
       this.#sweepLibraryFiles()
       return this
     })
@@ -189,6 +191,23 @@ export class KnowledgeStore {
     mkdirSync(join(this.root, 'libraries'), { recursive: true })
     const db = new DatabaseSync(file)
     db.exec(LIB_SCHEMA)
+    // Upgrade older libraries: add the operation clock and backfill it from
+    // updated_at so existing rows keep a sane sync cursor.
+    const columns = db.prepare("PRAGMA table_info('knowledge')").all().map((c) => c.name)
+    if (!columns.includes('operated_at')) {
+      db.exec("ALTER TABLE knowledge ADD COLUMN operated_at TEXT NOT NULL DEFAULT ''")
+      db.exec('UPDATE knowledge SET operated_at = updated_at WHERE operated_at = \'\'')
+    } else {
+      db.exec("UPDATE knowledge SET operated_at = updated_at WHERE operated_at = ''")
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS knowledge_operated ON knowledge(operated_at)')
+    const tcolumns = db.prepare("PRAGMA table_info('tombstones')").all().map((c) => c.name)
+    if (!tcolumns.includes('operated_at')) {
+      db.exec("ALTER TABLE tombstones ADD COLUMN operated_at TEXT NOT NULL DEFAULT ''")
+      db.exec('UPDATE tombstones SET operated_at = deleted_at WHERE operated_at = \'\'')
+    } else {
+      db.exec("UPDATE tombstones SET operated_at = deleted_at WHERE operated_at = ''")
+    }
     this.libs.set(name, db)
     return db
   }
@@ -301,7 +320,7 @@ export class KnowledgeStore {
         const keep = Math.max(0, nextVersion - 11)
         db.prepare('DELETE FROM revisions WHERE knowledge_id = ? AND version <= ?').run(existing.id, keep)
         db.prepare(
-          `UPDATE knowledge SET body = ?, tags = ?, hash = ?, version = ?, updated_at = ?,
+          `UPDATE knowledge SET body = ?, tags = ?, hash = ?, version = ?, updated_at = ?, operated_at = ?,
              sensitivity = ?, syncable = ?, tier = ?, session_id = ?, turn_id = ?, flagged_modified = 0
            WHERE id = ?`,
         ).run(
@@ -309,6 +328,7 @@ export class KnowledgeStore {
           String(tags),
           hash,
           nextVersion,
+          stamp,
           stamp,
           sensitivity,
           syncable,
@@ -323,8 +343,8 @@ export class KnowledgeStore {
       const id = randomUUID()
       db.prepare(
         `INSERT INTO knowledge(id, title, body, tags, session_id, turn_id, source, created_by, tier,
-             sensitivity, syncable, version, hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+             sensitivity, syncable, version, hash, created_at, updated_at, operated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
       ).run(
         id,
         String(title).trim(),
@@ -338,6 +358,7 @@ export class KnowledgeStore {
         sensitivity,
         syncable,
         hash,
+        stamp,
         stamp,
         stamp,
       )
@@ -437,7 +458,7 @@ export class KnowledgeStore {
     const row = db
       .prepare(
         `SELECT id, title, body, tags, session_id AS sessionId, turn_id AS turnId, source, created_by AS createdBy,
-                tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, flagged_modified AS flaggedModified
+                tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt, flagged_modified AS flaggedModified
          FROM knowledge WHERE id = ? AND deleted = 0`,
       )
       .get(id)
@@ -471,15 +492,15 @@ export class KnowledgeStore {
       if (revision) {
         const stamp = now()
         db.prepare(
-          `UPDATE knowledge SET title = ?, body = ?, tags = ?, hash = ?, updated_at = ?,
+          `UPDATE knowledge SET title = ?, body = ?, tags = ?, hash = ?, updated_at = ?, operated_at = ?,
              version = ?, flagged_modified = 0 WHERE id = ?`,
-        ).run(revision.title, revision.body, revision.tags, contentHash(revision.title, revision.body, revision.tags), stamp, row.version + 1, id)
+        ).run(revision.title, revision.body, revision.tags, contentHash(revision.title, revision.body, revision.tags), stamp, stamp, row.version + 1, id)
         return { deleted: false, reverted: true, id }
       }
 
       const stamp = now()
-      db.prepare('UPDATE knowledge SET deleted = 1, updated_at = ? WHERE id = ?').run(stamp, id)
-      db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by) VALUES (?, ?, ?)').run(id, stamp, by)
+      db.prepare('UPDATE knowledge SET deleted = 1, updated_at = ?, operated_at = ? WHERE id = ?').run(stamp, stamp, id)
+      db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by, operated_at) VALUES (?, ?, ?, ?)').run(id, stamp, by, stamp)
       return { deleted: true, id }
     })
   }
@@ -489,7 +510,8 @@ export class KnowledgeStore {
       const db = this.#lib(library)
       const row = db.prepare('SELECT id FROM knowledge WHERE id = ? AND deleted = 1').get(id)
       if (!row) return { restored: false }
-      db.prepare('UPDATE knowledge SET deleted = 0, updated_at = ? WHERE id = ?').run(now(), id)
+      const stamp = now()
+      db.prepare('UPDATE knowledge SET deleted = 0, updated_at = ?, operated_at = ? WHERE id = ?').run(stamp, stamp, id)
       db.prepare('DELETE FROM tombstones WHERE id = ?').run(id)
       return { restored: true, id }
     })
@@ -960,10 +982,12 @@ export class KnowledgeStore {
         if (!row) continue
         const sensitivity = to === 'sensitive' ? 'sensitive' : 'safe'
         const syncable = sensitivity === 'safe' ? 1 : 0
-        db.prepare('UPDATE knowledge SET sensitivity = ?, syncable = ?, updated_at = ? WHERE id = ?').run(
+        const stamp = now()
+        db.prepare('UPDATE knowledge SET sensitivity = ?, syncable = ?, updated_at = ?, operated_at = ? WHERE id = ?').run(
           sensitivity,
           syncable,
-          now(),
+          stamp,
+          stamp,
           id,
         )
         changed += 1
@@ -1076,26 +1100,28 @@ export class KnowledgeStore {
       ? db
           .prepare(
             `SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt,
-                    updated_at AS updatedAt, deleted
+                    updated_at AS updatedAt, operated_at AS operatedAt, deleted
              FROM knowledge
-             WHERE updated_at > ? AND deleted = 0
-             ORDER BY updated_at`,
+             WHERE operated_at > ? AND deleted = 0
+             ORDER BY operated_at`,
           )
           .all(sinceIso)
       : db
           .prepare(
             `SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt,
-                    updated_at AS updatedAt, deleted
+                    updated_at AS updatedAt, operated_at AS operatedAt, deleted
              FROM knowledge
-             WHERE syncable = 1 AND updated_at > ? AND sensitivity IN ('safe')
-             ORDER BY updated_at`,
+             WHERE syncable = 1 AND deleted = 0 AND operated_at > ? AND sensitivity IN ('safe')
+             ORDER BY operated_at`,
           )
           .all(sinceIso)
-    const tombstones = db.prepare('SELECT id, deleted_at AS deletedAt FROM tombstones WHERE deleted_at > ?').all(sinceIso)
+    const tombstones = db
+      .prepare('SELECT id, deleted_at AS deletedAt, operated_at AS operatedAt FROM tombstones WHERE operated_at > ?')
+      .all(sinceIso)
     if (includeSensitive) return { knowledge: rows, tombstones }
     // Sensitive rows that were removed here must not leave a copy in the cloud.
     const hidden = db
-      .prepare("SELECT id, updated_at AS deletedAt FROM knowledge WHERE syncable = 1 AND sensitivity = 'sensitive' AND updated_at > ?")
+      .prepare("SELECT id, updated_at AS deletedAt, operated_at AS operatedAt FROM knowledge WHERE syncable = 1 AND sensitivity = 'sensitive' AND operated_at > ?")
       .all(sinceIso)
     return { knowledge: rows, tombstones: [...tombstones, ...hidden] }
   }
@@ -1126,11 +1152,12 @@ export class KnowledgeStore {
           continue
         }
         const stamp = now()
+        const remoteAt = String(remote.operatedAt ?? remote.updatedAt ?? '')
         if (!local) {
           db.prepare(
             `INSERT OR REPLACE INTO knowledge(id, title, body, tags, tier, sensitivity, syncable, version,
-               hash, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+               hash, created_at, updated_at, operated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
           ).run(
             remote.id,
             remote.title ?? '',
@@ -1142,17 +1169,19 @@ export class KnowledgeStore {
             remote.hash ?? contentHash(remote.title, remote.body, remote.tags),
             remote.createdAt ?? stamp,
             remote.updatedAt ?? stamp,
+            remoteAt || stamp,
           )
           applied += 1
           continue
         }
-        if (String(remote.updatedAt ?? '') > String(local.updated_at)) {
+        const localAt = String(local.operated_at || local.updated_at || '')
+        if (remoteAt > localAt) {
           db.prepare(
             `INSERT OR REPLACE INTO revisions(knowledge_id, version, title, body, tags, updated_at, reason)
              VALUES (?, ?, ?, ?, ?, ?, 'conflict')`,
           ).run(local.id, local.version, local.title, local.body, local.tags, stamp)
           db.prepare(
-            `UPDATE knowledge SET title = ?, body = ?, tags = ?, hash = ?, updated_at = ?, version = ?,
+            `UPDATE knowledge SET title = ?, body = ?, tags = ?, hash = ?, updated_at = ?, operated_at = ?, version = ?,
                sensitivity = ?, syncable = 1, flagged_modified = 1
              WHERE id = ?`,
           ).run(
@@ -1161,6 +1190,7 @@ export class KnowledgeStore {
             remote.tags ?? local.tags,
             remote.hash ?? contentHash(remote.title, remote.body, remote.tags),
             remote.updatedAt ?? stamp,
+            remoteAt || stamp,
             local.version + 1,
             remote.sensitivity ?? 'safe',
             local.id,
@@ -1178,12 +1208,19 @@ export class KnowledgeStore {
           skipped += 1
           continue
         }
-        if (String(local.updated_at) > String(stone.deletedAt)) continue
-        db.prepare('UPDATE knowledge SET deleted = 1, updated_at = ? WHERE id = ?').run(stamp, stone.id)
-        db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by) VALUES (?, ?, ?)').run(
+        const stoneAt = String(stone.operatedAt ?? stone.deletedAt ?? '')
+        const localAt = String(local.operated_at || local.updated_at || '')
+        if (localAt > stoneAt) continue
+        db.prepare('UPDATE knowledge SET deleted = 1, updated_at = ?, operated_at = ? WHERE id = ?').run(
+          stone.deletedAt ?? stamp,
+          stoneAt || stamp,
+          stone.id,
+        )
+        db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by, operated_at) VALUES (?, ?, ?, ?)').run(
           stone.id,
           stone.deletedAt ?? stamp,
           'remote',
+          stoneAt || stamp,
         )
       }
 
@@ -1277,8 +1314,8 @@ export class KnowledgeStore {
         }
         db.prepare(
           `INSERT OR REPLACE INTO knowledge(id, title, body, tags, tier, sensitivity, syncable, version, hash,
-             created_at, updated_at, deleted, source, session_id, turn_id, flagged_modified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             created_at, updated_at, operated_at, deleted, source, session_id, turn_id, flagged_modified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           entry.id,
           entry.title ?? '',
@@ -1291,6 +1328,7 @@ export class KnowledgeStore {
           entry.hash ?? contentHash(entry.title, entry.body, entry.tags),
           entry.created_at ?? now(),
           entry.updated_at ?? now(),
+          now(),
           entry.deleted ?? 0,
           entry.source ?? 'import',
           entry.session_id ?? '',
@@ -1319,10 +1357,11 @@ export class KnowledgeStore {
       }
 
       for (const tombstone of lib.tombstones ?? []) {
-        db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by) VALUES (?, ?, ?)').run(
+        db.prepare('INSERT OR REPLACE INTO tombstones(id, deleted_at, deleted_by, operated_at) VALUES (?, ?, ?, ?)').run(
           tombstone.id,
           tombstone.deleted_at ?? now(),
           tombstone.deleted_by ?? 'import',
+          now(),
         )
         db.prepare('UPDATE knowledge SET deleted = 1 WHERE id = ?').run(tombstone.id)
       }
@@ -1378,8 +1417,8 @@ export class KnowledgeStore {
     const name = `${stamp}-${safe}-备份`
     const dir = backupDir(this.root)
     mkdirSync(dir, { recursive: true })
-    const path = join(dir, `${name}.json`)
-    writeFileSync(path, JSON.stringify(archive))
+    const path = join(dir, `${name}${ARCHIVE_EXTENSION}`)
+    writeFileSync(path, encodeArchive(archive))
     const created = now()
     const expires = new Date(Date.now() + 3650 * 24 * 3600 * 1000).toISOString()
     this.meta.prepare('INSERT OR REPLACE INTO kb_backup(path, covers_lib, created_at, expires_at) VALUES (?, ?, ?, ?)').run(path, 'all', created, expires)
@@ -1387,7 +1426,59 @@ export class KnowledgeStore {
   }
 
   readBackup(path) {
-    return JSON.parse(readFileSync(path, 'utf8'))
+    return decodeArchive(readFileSync(path))
+  }
+
+  /**
+   * Housekeeping for backups written by older builds: archive-shaped .json
+   * files become .dshk, while the old per-row diff snapshots (which the
+   * automatic backup used to produce and nothing can restore any more) are
+   * removed. Backups are manual-only now.
+   */
+  convertLegacyBackups() {
+    let converted = 0
+    let removed = 0
+    let rows = []
+    try {
+      rows = this.meta.prepare('SELECT path FROM kb_backup').all()
+    } catch {
+      return 0
+    }
+    for (const row of rows) {
+      const path = String(row.path)
+      if (path.endsWith('.dshk')) {
+        // A .dshk wrapped around an old diff snapshot is not restorable either.
+        try {
+          const doc = decodeArchive(readFileSync(path))
+          if (!doc || doc.format !== 'dsh-knowledge-archive') {
+            rmSync(path, { force: true })
+            this.meta.prepare('DELETE FROM kb_backup WHERE path = ?').run(path)
+            removed += 1
+          }
+        } catch {
+          /* ignore */
+        }
+        continue
+      }
+      if (!path.endsWith('.json')) continue
+      try {
+        const doc = JSON.parse(readFileSync(path, 'utf8'))
+        if (doc && doc.format === 'dsh-knowledge-archive') {
+          const next = path.replace(/\.json$/, ARCHIVE_EXTENSION)
+          writeFileSync(next, encodeArchive(doc))
+          rmSync(path, { force: true })
+          this.meta.prepare('UPDATE kb_backup SET path = ? WHERE path = ?').run(next, path)
+          converted += 1
+        } else {
+          rmSync(path, { force: true })
+          this.meta.prepare('DELETE FROM kb_backup WHERE path = ?').run(path)
+          removed += 1
+        }
+      } catch {
+        /* leave unreadable files alone */
+      }
+    }
+    return { converted, removed }
   }
 
   async restoreBackup(path) {
@@ -1397,7 +1488,7 @@ export class KnowledgeStore {
   renameBackup(path, nextName) {
     const clean = String(nextName || '').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60)
     if (!clean) throw new Error('备份名不能为空')
-    const nextPath = join(backupDir(this.root), `${clean}.json`)
+    const nextPath = join(backupDir(this.root), `${clean}${ARCHIVE_EXTENSION}`)
     renameSync(path, nextPath)
     this.meta.prepare('UPDATE kb_backup SET path = ? WHERE path = ?').run(nextPath, path)
     return { path: nextPath, name: clean }
