@@ -1351,6 +1351,32 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function RenameDialog({ initial, onCancel, onSave }) {
+      const [value, setValue] = useState(initial || '')
+      const busy = value.trim().length === 0
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onCancel },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 420, maxWidth: '92vw', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, '重命名备份'),
+          h('input', {
+            value,
+            autoFocus: true,
+            onChange: (e) => setValue(e.target.value),
+            onKeyDown: (e) => { if (e.key === 'Enter' && !busy) onSave(value.trim()); if (e.key === 'Escape') onCancel() },
+            style: input,
+          }),
+          h('div', { style: muted }, '不需要写 .dshk 后缀，保存时自动加。'),
+          h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } },
+            h('button', { style: btn, onClick: onCancel }, '取消'),
+            h('button', { style: btnPrimary, disabled: busy, onClick: () => onSave(value.trim()) }, '保存'),
+          ),
+        ),
+      )
+    }
+
     function BackupPanel() {
       const [rows, setRows] = useState([])
       const [page, setPage] = useState(0)
@@ -1358,6 +1384,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = useState('')
       const [busy, setBusy] = useState('')
       const [pending, setPending] = useState(null)
+      const [renaming, setRenaming] = useState(null)
       const PAGE = 10
       const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setRows(d.backups || [])).catch(() => {})
       useEffect(() => { load() }, [])
@@ -1384,11 +1411,22 @@ window.__ModuleLoader__.load({
           setBusy('')
         }
       }
-      const rename = async (backup) => {
-        const name = window.prompt('新的备份名（不含 .dshk）', String(backup.path).split(/[\\/]/).pop().replace(/\.dshk$/, ''))
-        if (!name) return
-        await post('backup/rename', { path: backup.path, name })
-        load()
+      const rename = (backup) => {
+        setRenaming({
+          backup,
+          initial: String(backup.path).split(/[\\/]/).pop().replace(/\.dshk$/, ''),
+        })
+      }
+      const doRename = async (name) => {
+        const target = renaming?.backup
+        if (!target) return
+        try {
+          await post('backup/rename', { path: target.path, name })
+          setRenaming(null)
+          load()
+        } catch (error) {
+          setMsg(`重命名失败：${error?.message || error}`)
+        }
       }
       const restore = async (backup) => {
         if (!window.confirm('用这个备份替换当前全部内容？替换前不会再自动备份。')) return
@@ -1456,6 +1494,9 @@ window.__ModuleLoader__.load({
           : [h('div', { key: 'none', style: muted }, '还没有备份；导入数据时才会自动生成')]),
         pending
           ? h(ImportDialog, { filename: pending.filename, dataBase64: pending.dataBase64, onClose: () => setPending(null), onDone: () => { setPending(null); load() } })
+          : null,
+        renaming
+          ? h(RenameDialog, { initial: renaming.initial, onCancel: () => setRenaming(null), onSave: doRename })
           : null,
         h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } },
           h('button', { style: btn, disabled: page <= 0, onClick: () => setPage((p) => Math.max(0, p - 1)) }, '上一页'),
