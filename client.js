@@ -889,9 +889,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { fontWeight: 600 } }, lib.library),
               h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
             ),
-            lib.library === 'dsh-main'
-              ? null
-              : h('button', { style: btn, onClick: () => setLibrarySettings(lib.library) }, '设置'),
+            h('button', { style: btn, onClick: () => setLibrarySettings(lib.library) }, '设置'),
           ),
         ),
         librarySettings ? h(LibrarySettingsDialog, { library: librarySettings, onClose: () => setLibrarySettings(null) }) : null,
@@ -920,7 +918,9 @@ window.__ModuleLoader__.load({
           'div',
           { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 460, maxWidth: '92vw', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
           h('div', { style: { fontWeight: 600, fontSize: 15 } }, `库设置 · ${library}`),
-          h('div', { style: muted }, '只影响这个云端库；默认值都是关闭。'),
+          h('div', { style: muted }, library === 'dsh-main'
+            ? 'dsh-main 是本机主库，同步时会推到云端的 dshkb_<账号>_main；下面的开关只影响这一个库，默认关闭。'
+            : '只影响这个云端库；默认值都是关闭。'),
           !form
             ? h('div', { style: muted }, '加载中…')
             : h(
