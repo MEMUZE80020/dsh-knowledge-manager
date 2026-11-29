@@ -1690,6 +1690,8 @@ window.__ModuleLoader__.load({
         }
       }, [])
       const [rows, setRows] = useState(null)
+      const [rowsError, setRowsError] = useState(false)
+      const [rowsTry, setRowsTry] = useState(0)
       const [open, setOpen] = useState(false)
       const [dir, setDir] = useState('below')
       useEffect(() => {
@@ -1725,16 +1727,22 @@ window.__ModuleLoader__.load({
         const all = [...ids.created, ...ids.updated, ...ids.cited]
         if (!all.length) return undefined
         let alive = true
+        setRowsError(false)
         fetch(`${API}/entries-by-ids?ids=${encodeURIComponent(all.join(','))}`)
           .then((r) => r.json())
           .then((res) => {
-            if (alive) setRows(res?.entries ?? [])
+            if (!alive) return
+            const list = res?.entries ?? []
+            setRows(list)
+            if (!list.length) setRowsError(true)
           })
-          .catch(() => {})
+          .catch(() => {
+            if (alive) setRowsError(true)
+          })
         return () => {
           alive = false
         }
-      }, [ids.created.join(','), ids.updated.join(','), ids.cited.join(',')])
+      }, [ids.created.join(','), ids.updated.join(','), ids.cited.join(','), rowsTry])
       if (!ids.created.length && !ids.updated.length && !ids.cited.length) return null
       const all = rows ?? []
       const created = all.filter((r) => ids.created.includes(r.entry.id))
@@ -1778,6 +1786,14 @@ window.__ModuleLoader__.load({
               )
             : null,
         ),
+        rowsError && (ids.created.length || ids.updated.length)
+          ? h(
+              'div',
+              { style: { ...muted, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              '条目内容没取到（可能有库读不出来）',
+              h('button', { style: btn, onClick: () => setRowsTry((n) => n + 1) }, '重试'),
+            )
+          : null,
         ...[...created, ...updated].map(({ entry, library }) => {
           const snap = ids.states?.[entry.id] || entry.sensitivity
           const kind = ids.updated.includes(entry.id)

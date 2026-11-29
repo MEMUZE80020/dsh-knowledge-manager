@@ -281,20 +281,41 @@ export function createApiHandler(getStore, options = {}) {
           return res.end(data)
         }
         if (path === 'uncertain') {
-          const libs = store.listLibraries().map((l) => ({ library: l.name, items: store.listUncertain(l.name) }))
-          return json(res, 200, { groups: libs.filter((g) => g.items.length) })
+          const groups = []
+          for (const lib of store.listLibraries()) {
+            try {
+              const items = store.listUncertain(lib.name)
+              if (items.length) groups.push({ library: lib.name, items })
+            } catch {
+              /* an unreadable library is skipped, not fatal */
+            }
+          }
+          return json(res, 200, { groups })
         }
         if (path === 'recent') {
           const since = q.get('since') || ''
-          const groups = store.listLibraries().map((l) => ({
-            library: l.name,
-            items: store.recent(l.name, { since, limit: Number(q.get('limit') || 50) }),
-          }))
-          return json(res, 200, { groups: groups.filter((g) => g.items.length) })
+          const groups = []
+          for (const lib of store.listLibraries()) {
+            try {
+              const items = store.recent(lib.name, { since, limit: Number(q.get('limit') || 50) })
+              if (items.length) groups.push({ library: lib.name, items })
+            } catch {
+              /* unreadable library */
+            }
+          }
+          return json(res, 200, { groups })
         }
         if (path === 'trash') {
-          const groups = store.listLibraries().map((l) => ({ library: l.name, items: store.listTombstones(l.name) }))
-          return json(res, 200, { groups: groups.filter((g) => g.items.length) })
+          const groups = []
+          for (const lib of store.listLibraries()) {
+            try {
+              const items = store.listTombstones(lib.name)
+              if (items.length) groups.push({ library: lib.name, items })
+            } catch {
+              /* unreadable library */
+            }
+          }
+          return json(res, 200, { groups })
         }
         if (path === 'tool-schemas') {
           const { registerKnowledgeTools } = await import('./tools.js')
@@ -367,12 +388,16 @@ export function createApiHandler(getStore, options = {}) {
           }
           const groups = []
           for (const lib of store.listLibraries()) {
-            const items = []
-            for (const id of ids) {
-              const entry = store.getEntry(lib.name, id)
-              if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+            try {
+              const items = []
+              for (const id of ids) {
+                const entry = store.getEntry(lib.name, id)
+                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+              }
+              if (items.length) groups.push({ library: lib.name, items })
+            } catch {
+              /* unreadable library */
             }
-            if (items.length) groups.push({ library: lib.name, items })
           }
           return json(res, 200, { sessionId, groups })
         }
@@ -484,13 +509,18 @@ export function createApiHandler(getStore, options = {}) {
           const body = q.get('ids') ? { ids: q.get('ids').split(',').filter(Boolean) } : await readJson(req)
           const ids = Array.isArray(body.ids) ? body.ids : []
           const entries = []
+          const skipped = []
           for (const lib of store.listLibraries()) {
-            for (const id of ids) {
-              const entry = store.getEntry(lib.name, id)
-              if (entry) entries.push({ library: lib.name, entry })
+            try {
+              for (const id of ids) {
+                const entry = store.getEntry(lib.name, id)
+                if (entry) entries.push({ library: lib.name, entry })
+              }
+            } catch (error) {
+              skipped.push({ library: lib.name, error: String(error?.message ?? error) })
             }
           }
-          return json(res, 200, { entries })
+          return json(res, 200, { entries, skipped })
         }
         if (path === 'turn-window') {
           const sessionId = q.get('sessionId') || ''
@@ -770,12 +800,16 @@ export function createApiHandler(getStore, options = {}) {
           }
           const groups = []
           for (const lib of store.listLibraries()) {
-            const items = []
-            for (const id of ids) {
-              const entry = store.getEntry(lib.name, id)
-              if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+            try {
+              const items = []
+              for (const id of ids) {
+                const entry = store.getEntry(lib.name, id)
+                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+              }
+              if (items.length) groups.push({ library: lib.name, items })
+            } catch {
+              /* unreadable library */
             }
-            if (items.length) groups.push({ library: lib.name, items })
           }
           return json(res, 200, { sessionId, groups })
         }

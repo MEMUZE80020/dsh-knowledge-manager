@@ -95,11 +95,19 @@ export class KnowledgeStore {
     return db
   }
 
+  /**
+   * Open a known library on first touch. Only the main library is opened at
+   * init; every other row in kb_library was created by an earlier session, so
+   * reading it must not fail with "library not open" (that used to blank the
+   * turn card and every cross-library query after a restart).
+   */
   #lib(name) {
     validateLibraryName(name)
     const db = this.libs.get(name)
-    if (!db) throw new Error(`library not open: ${name}`)
-    return db
+    if (db) return db
+    const known = this.meta ? this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(name) : null
+    if (known) return this.#openLib(name)
+    throw new Error(`library not open: ${name}`)
   }
 
   // ------------------------------------------------------------------ libraries
