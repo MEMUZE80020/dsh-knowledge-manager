@@ -60,6 +60,7 @@ github:MEMUZE80020/dsh-knowledge-manager
 - ✅ GitHub 更新检查 / 自动更新，内置国内加速通道，更新完成后红色重启提示
 - ✅ GitHub Release：安装包 ZIP + 手动安装说明
 - ✅ HTTP 接口接入 DSH 准入校验（Host/Origin 围栏 + 登录令牌），别的网页无法调用本地接口（0.3.3）
+- ✅ 版本号改由服务端读 `package.json` 返回，面板不会再把自己当成待更新（0.3.4）
 - ✅ 已收录进 awesome-dsh-plugin 插件市场（memory 分类）
 
 ## 未完成 / 待验证（欢迎提 Issues 或 PR）

@@ -1,4 +1,4 @@
-import { appendFileSync, cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -6,6 +6,17 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createMysqlRemote } from './core/remote.js'
 import { syncAllLibraries } from './core/sync-all.js'
+
+const VERSION = readOwnVersion()
+
+function readOwnVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    return String(pkg.version || '')
+  } catch {
+    return ''
+  }
+}
 
 function json(res, status, body) {
   const payload = JSON.stringify(body)
@@ -139,6 +150,7 @@ export function createApiHandler(getStore, options = {}) {
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '' || path === 'state') {
           return json(res, 200, {
+            version: VERSION,
             libraries: store.statsAll(),
             queue: store.meta.prepare('SELECT lib, op, attempts, last_error AS lastError, created_at AS createdAt FROM kb_queue ORDER BY created_at DESC').all(),
             backups: store.listBackups(),
@@ -296,7 +308,7 @@ export function createApiHandler(getStore, options = {}) {
           if (!rel) return json(res, 200, path === 'update-check' ? { latest: '', error: '无法访问 GitHub' } : { ok: false, error: '无法访问 GitHub' })
           const latest = String(rel.tag_name || '')
           if (path === 'update-check') {
-            return json(res, 200, { latest, url: String(rel.html_url || ''), name: String(rel.name || ''), body: String(rel.body || '') })
+            return json(res, 200, { current: VERSION, latest, url: String(rel.html_url || ''), name: String(rel.name || ''), body: String(rel.body || '') })
           }
           const root = dirname(dirname(fileURLToPath(import.meta.url)))
           const tarballPath = `https://github.com/${REPO}/archive/refs/tags/${latest}.tar.gz`

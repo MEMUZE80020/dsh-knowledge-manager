@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useRef } = React
 
     const PANEL_ID = 'dsh-knowledge-manager'
-    const KB_VERSION = '0.3.2'
+    let KB_VERSION = '0.3.4'
     const API = `${(typeof window !== 'undefined' && window.__KB_API_BASE__) || ''}/kb-api`
 
     let pendingSection = ''
@@ -18,8 +18,13 @@ window.__ModuleLoader__.load({
         .then((r) => r.json())
         .then((data) => {
           const latest = String(data?.latest || '')
-          const hasNew = latest ? cmpVersion(latest, KB_VERSION) > 0 : false
-          cachedUpdate = { at: Date.now(), latest, url: data?.url || '', body: data?.body || '', hasNew }
+          // The server reads the installed package.json, so the label cannot drift
+          // from the build the way a hard-coded constant did (0.3.3 shipped with
+          // 0.3.2 here and kept offering an update to itself).
+          const current = String(data?.current || KB_VERSION)
+          KB_VERSION = current
+          const hasNew = latest ? cmpVersion(latest, current) > 0 : false
+          cachedUpdate = { at: Date.now(), current, latest, url: data?.url || '', body: data?.body || '', hasNew }
           try {
             window.dispatchEvent(new CustomEvent('kb-update', { detail: cachedUpdate }))
           } catch {
@@ -1672,7 +1677,7 @@ window.__ModuleLoader__.load({
                 if (fresh?.hasNew) setUpdateOpen(true)
               },
             },
-            h('span', null, `知识管理 v${KB_VERSION}`),
+            h('span', null, `知识管理 v${update?.current || KB_VERSION}`),
             update?.hasNew
               ? h(
                   'span',
@@ -1725,7 +1730,7 @@ window.__ModuleLoader__.load({
                 'div',
                 { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 560, maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
                 h('div', { style: { fontWeight: 600, fontSize: 15 } }, `发现新版本 ${update?.latest || ''}`),
-                h('div', { style: { fontSize: 12, opacity: 0.7 } }, `当前版本 v${KB_VERSION}`),
+                h('div', { style: { fontSize: 12, opacity: 0.7 } }, `当前版本 v${update?.current || KB_VERSION}`),
                 update?.body ? h(MarkdownView, { text: update.body }) : h('div', { style: muted }, '该版本没有填写更新说明。'),
                 updateMsg ? h('div', { style: { ...muted, color: updateMsg.startsWith('更新已') ? '#2e9a6a' : '#c0392b' } }, updateMsg) : null,
                 h(
