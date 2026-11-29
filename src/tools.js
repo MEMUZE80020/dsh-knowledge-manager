@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import { classifySensitivity, sensitivityForSync } from './sensitivity.js'
 
 // Knowledge handed to the model through kb_search during the current turn.
@@ -56,6 +57,15 @@ function defineTool(definition) {
     parameters: compileParameters(definition.parameters),
     output: definition.output ?? textOutput,
   }
+}
+
+/** Split the `attachments` argument: one path per line, or comma separated. */
+function attachmentPaths(raw) {
+  const text = String(raw ?? '').trim()
+  if (!text) return []
+  const lines = text.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean)
+  const list = lines.length > 1 ? lines : text.split(',')
+  return list.map((item) => item.trim()).filter(Boolean).slice(0, 8)
 }
 
 function parseColumns(json) {
@@ -161,6 +171,10 @@ export function registerKnowledgeTools(ctx, getStore) {
           library: { type: 'string', description: 'Defaults to dsh-main' },
           sessionId: { type: 'string' },
           turnId: { type: 'string' },
+          attachments: {
+            type: 'string',
+            description: 'Optional absolute file paths to attach to this entry, one per line (images, PDFs, logs...). They follow the entry to the cloud unless the connection has attachment sync off.',
+          },
         },
         async execute(args) {
           const s = await store()
@@ -178,7 +192,26 @@ export function registerKnowledgeTools(ctx, getStore) {
             createdBy: 'agent',
           })
           if (result.revision) updatedLog.push({ id: result.id, at: Date.now() })
-          return { ...result, library, sensitivity, syncable: sensitivityForSync(sensitivity) }
+          const attached = []
+          const skipped = []
+          for (const rawPath of attachmentPaths(args.attachments)) {
+            try {
+              const file = basename(rawPath)
+              const known = s.listAttachments(library, result.id).find((row) => row.name === file)
+              if (known) continue
+              const added = await s.addAttachment(library, result.id, rawPath, file)
+              attached.push({ id: added.id, name: file, bytes: added.bytes })
+            } catch (error) {
+              skipped.push({ path: rawPath, reason: String(error?.message ?? error) })
+            }
+          }
+          return {
+            ...result,
+            library,
+            sensitivity,
+            syncable: sensitivityForSync(sensitivity),
+            ...(attached.length || skipped.length ? { attachments: { attached, skipped } } : {}),
+          }
         },
       }),
     ),

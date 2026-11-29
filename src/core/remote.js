@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { chunkSizeFor, joinChunks, splitIntoChunks } from './chunking.js'
 
 const SYSTEM_DBS = new Set(['mysql', 'information_schema', 'performance_schema', 'sys'])
 
@@ -24,10 +26,13 @@ export function createMysqlRemote(options) {
   } = options ?? {}
 
   let connectionPromise = null
+  // Tests (and embedders) can hand in their own connection object.
+  const injected = options?.driver
 
   async function connection() {
     if (!connectionPromise) {
       connectionPromise = (async () => {
+        if (injected) return injected
         const require = createRequire(import.meta.url)
         const mysql = require('mysql2/promise')
         return mysql.createConnection({
@@ -126,9 +131,97 @@ export function createMysqlRemote(options) {
       content LONGBLOB NULL,
       updated_at DATETIME(3) NOT NULL,
       deleted TINYINT NOT NULL DEFAULT 0,
+      part INT NOT NULL DEFAULT 0,
+      next_part INT NULL,
       INDEX updated_at (updated_at)
     )`)
+    // A remote created by an older build has the table without the chain columns.
+    const table = `${prefix}attachments`
+    for (const [column, ddl] of [
+      ['part', 'part INT NOT NULL DEFAULT 0'],
+      ['next_part', 'next_part INT NULL'],
+    ]) {
+      const [info] = await conn.query(
+        'SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',
+        [table, column],
+      )
+      const count = Number((info && info[0] && (info[0].n ?? Object.values(info[0])[0])) || 0)
+      if (!count) await conn.query(`ALTER TABLE ${ident(table)} ADD COLUMN ${ddl}`)
+    }
   }
+
+  /** The server's per-packet cap, read once per connection. */
+  let maxPacket = 0
+  async function maxAllowedPacket(conn) {
+    if (maxPacket) return maxPacket
+    try {
+      const [rows] = await conn.query("SHOW VARIABLES LIKE 'max_allowed_packet'")
+      const row = (rows && rows[0]) || {}
+      maxPacket = Number(row.Value ?? row.value ?? 0) || 0
+    } catch {
+      maxPacket = 0
+    }
+    return maxPacket
+  }
+
+  /**
+   * Write one attachment: the head row keeps the metadata and, when the file
+   * fits in a single piece, the content. Larger files leave the head as a
+   * placeholder pointing at part 1, and every part points at the next one, so
+   * a reader walks the chain to rebuild the file.
+   */
+  async function writeAttachment(conn, file, chunkSize) {
+    const table = ident(`${prefix}attachments`)
+    const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(file.content ?? '')
+    const parts = splitIntoChunks(content, chunkSize)
+    const multi = parts.length > 1
+    const at = new Date(file.updatedAt || Date.now())
+    // Clear leftovers from an interrupted earlier attempt.
+    await conn.query(`DELETE FROM ${table} WHERE id = ? OR id LIKE ?`, [file.id, `${file.id}#%`])
+    await conn.query(
+      `INSERT INTO ${table}(id, knowledge_id, name, bytes, sha256, content, updated_at, deleted, part, next_part)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+      [
+        file.id,
+        file.knowledgeId,
+        file.name || '',
+        Number(file.bytes) || content.length,
+        file.sha256 || '',
+        multi ? null : content,
+        at,
+        multi ? 1 : null,
+      ],
+    )
+    if (!multi) return
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = index + 1
+      const next = part < parts.length ? part + 1 : null
+      await conn.query(
+        `INSERT INTO ${table}(id, knowledge_id, name, bytes, sha256, content, updated_at, deleted, part, next_part)
+         VALUES (?, ?, '', ?, '', ?, ?, 0, ?, ?)`,
+        [`${file.id}#${part}`, file.knowledgeId, parts[index].length, parts[index], at, part, next],
+      )
+    }
+  }
+
+  /** Follow the head → part 1 → part 2 chain and return one complete buffer. */
+  async function readAttachment(conn, head) {
+    const table = ident(`${prefix}attachments`)
+    if (head.nextPart === null || head.nextPart === undefined) return head.content ? Buffer.from(head.content) : Buffer.alloc(0)
+    const pieces = []
+    let part = Number(head.nextPart)
+    let guard = 0
+    while (part !== null && part !== undefined && guard < 10000) {
+      const [rows] = await conn.query(`SELECT content, next_part AS nextPart FROM ${table} WHERE id = ?`, [`${head.id}#${part}`])
+      const row = rows && rows[0]
+      if (!row) throw new Error(`attachment ${head.id} is missing part ${part}`)
+      pieces.push(row.content)
+      part = row.nextPart === null || row.nextPart === undefined ? null : Number(row.nextPart)
+      guard += 1
+    }
+    return joinChunks(pieces)
+  }
+
 
   async function pull(db, sinceIso = '') {
     const conn = await connection()
@@ -141,21 +234,39 @@ export function createMysqlRemote(options) {
       : await conn.query(`SELECT id, deleted_at AS deletedAt FROM ${ident(`${prefix}tombstones`)}`)
     let attachments = []
     try {
-      const [files] = sinceIso
-        ? await conn.query(
-            `SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, content, updated_at AS updatedAt, deleted
-             FROM ${ident(`${prefix}attachments`)} WHERE updated_at > ?`,
-            [new Date(sinceIso)],
-          )
-        : await conn.query(
-            `SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, content, updated_at AS updatedAt, deleted
-             FROM ${ident(`${prefix}attachments`)}`,
-          )
-      attachments = files.map((row) => ({
-        ...row,
-        updatedAt: new Date(row.updatedAt).toISOString(),
-        deleted: Number(row.deleted) === 1,
-      }))
+      const table = ident(`${prefix}attachments`)
+      const headSql = `SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, content,
+                        updated_at AS updatedAt, deleted, part, next_part AS nextPart
+                 FROM ${table} WHERE part = 0`
+      const [heads] = sinceIso
+        ? await conn.query(`${headSql} AND updated_at > ?`, [new Date(sinceIso)])
+        : await conn.query(headSql)
+      for (const row of heads) {
+        const deleted = Number(row.deleted) === 1
+        let content = null
+        if (!deleted) {
+          try {
+            content = await readAttachment(conn, row)
+          } catch {
+            // A broken chain is skipped rather than failing the whole sync.
+            continue
+          }
+          if (row.sha256) {
+            const digest = createHash('sha256').update(content).digest('hex')
+            if (digest !== row.sha256) continue
+          }
+        }
+        attachments.push({
+          id: row.id,
+          knowledgeId: row.knowledgeId,
+          name: row.name,
+          bytes: Number(row.bytes) || (content ? content.length : 0),
+          sha256: row.sha256,
+          content: deleted ? null : content,
+          updatedAt: new Date(row.updatedAt).toISOString(),
+          deleted,
+        })
+      }
     } catch {
       /* a remote created before attachments existed simply has none */
     }
@@ -205,16 +316,13 @@ export function createMysqlRemote(options) {
       await conn.query(`UPDATE ${ident(`${prefix}knowledge`)} SET deleted = 1 WHERE id = ?`, [stone.id])
     }
     let filesPushed = 0
-    for (const file of changes.attachments ?? []) {
-      const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(file.content ?? '')
-      await conn.query(
-        `INSERT INTO ${ident(`${prefix}attachments`)}(id, knowledge_id, name, bytes, sha256, content, updated_at, deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0)
-         ON DUPLICATE KEY UPDATE knowledge_id = VALUES(knowledge_id), name = VALUES(name), bytes = VALUES(bytes),
-           sha256 = VALUES(sha256), content = VALUES(content), updated_at = VALUES(updated_at), deleted = 0`,
-        [file.id, file.knowledgeId, file.name || '', Number(file.bytes) || content.length, file.sha256 || '', content, new Date(file.updatedAt || Date.now())],
-      )
-      filesPushed += 1
+    const files = changes.attachments ?? []
+    if (files.length) {
+      const chunkSize = chunkSizeFor(await maxAllowedPacket(conn))
+      for (const file of files) {
+        await writeAttachment(conn, file, chunkSize)
+        filesPushed += 1
+      }
     }
     return { pushed, attachments: filesPushed }
   }

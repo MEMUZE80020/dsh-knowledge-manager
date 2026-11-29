@@ -83,11 +83,12 @@ window.__ModuleLoader__.load({
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
       return res.json()
     }
-    const post = (path, body) =>
+    const post = (path, body, signal) =>
       api(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
+        signal,
       })
 
     const NAV = [
@@ -409,8 +410,51 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function fmtBytes(n) {
+      const size = Number(n) || 0
+      if (size < 1024) return `${size} B`
+      if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+      return `${(size / 1024 / 1024).toFixed(1)} MB`
+    }
+
+    function attachmentUrl(library, id, inline) {
+      return `${API}/attachment?lib=${encodeURIComponent(library)}&id=${encodeURIComponent(id)}&inline=${inline ? 1 : 0}`
+    }
+
+    function AttachmentLightbox({ item, library, onClose }) {
+      useEffect(() => {
+        if (!item) return undefined
+        const onKey = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [item?.id])
+      if (!item) return null
+      return h(
+        'div',
+        {
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, cursor: 'zoom-out' },
+          onClick: onClose,
+        },
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }, onClick: (event) => event.stopPropagation() },
+          h('img', {
+            src: attachmentUrl(library, item.id, true),
+            alt: item.name,
+            title: '右键可另存为',
+            style: { maxWidth: '90vw', maxHeight: '82vh', borderRadius: 8, background: '#fff', cursor: 'default' },
+          }),
+          h('div', { style: { color: '#fff', fontSize: 12, opacity: 0.85 } }, `${item.name} · ${fmtBytes(item.bytes)} · 右键可另存，Esc 关闭`),
+        ),
+      )
+    }
+
     function EntryDetail({ library, id, onBack }) {
       const { data } = useApi(`entry?lib=${encodeURIComponent(library)}&id=${encodeURIComponent(id)}`)
+      const [lightbox, setLightbox] = useState(null)
+      const attachments = data?.attachments ?? []
       return h(
         Section,
         { title: '条目详情', desc: id, actions: h('button', { style: btn, onClick: onBack }, '← 返回列表') },
@@ -425,6 +469,37 @@ window.__ModuleLoader__.load({
               data.entry.tags ? h('div', { style: muted }, `标签：${data.entry.tags}`) : null,
             )
           : h(Empty, { text: '条目不存在' }),
+        attachments.length
+          ? h(
+              'div',
+              { style: card },
+              h('div', { style: { fontWeight: 600 } }, `附件（${attachments.length}）`),
+              h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10 } },
+                ...attachments.map((att) =>
+                  att.kind === 'image'
+                    ? h(
+                        'button',
+                        {
+                          key: att.id,
+                          title: `${att.name} · ${fmtBytes(att.bytes)} · 点击放大`,
+                          onClick: () => setLightbox(att),
+                          style: { padding: 0, border: hair, borderRadius: 10, overflow: 'hidden', background: 'transparent', cursor: 'zoom-in', lineHeight: 0 },
+                        },
+                        h('img', { src: attachmentUrl(library, att.id, true), alt: att.name, loading: 'lazy', style: { display: 'block', width: 150, height: 110, objectFit: 'cover' } }),
+                      )
+                    : h(
+                        'div',
+                        { key: att.id, style: { border: hair, borderRadius: 10, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'center', minWidth: 220 } },
+                        h('div', { style: { flex: 1, minWidth: 0 } },
+                          h('div', { style: { fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, title: att.name }, att.name),
+                          h('div', { style: muted }, fmtBytes(att.bytes)),
+                        ),
+                        h('a', { href: attachmentUrl(library, att.id, false), download: att.name, style: { ...btn, textDecoration: 'none', color: 'inherit', whiteSpace: 'nowrap' } }, '下载'),
+                      ),
+                ),
+              ),
+            )
+          : null,
         data?.revisions?.length
           ? h(
               'div',
@@ -435,6 +510,7 @@ window.__ModuleLoader__.load({
               ),
             )
           : null,
+        h(AttachmentLightbox, { item: lightbox, library, onClose: () => setLightbox(null) }),
       )
     }
 
@@ -823,8 +899,17 @@ window.__ModuleLoader__.load({
       }
       const test = async () => {
         setResult({ ok: null })
-        const res = await post('test-connection', { ...form, port: Number(form.port) || 3306 })
-        setResult(res)
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        const timer = setTimeout(() => controller?.abort(), 25000)
+        try {
+          const res = await post('test-connection', { ...form, port: Number(form.port) || 3306 }, controller?.signal)
+          setResult(res)
+        } catch (error) {
+          const message = error?.name === 'AbortError' ? '测试超时（25 秒）：检查主机、端口与防火墙' : String(error?.message || error)
+          setResult({ ok: false, error: message })
+        } finally {
+          clearTimeout(timer)
+        }
       }
       return h(
         Section,

@@ -404,7 +404,17 @@ export class KnowledgeStore {
   async addAttachment(library, knowledgeId, filePath, name) {
     if (!existsSync(filePath)) throw new Error(`attachment not found: ${filePath}`)
     const size = statSync(filePath).size
-    if (size > 20 * 1024 * 1024) throw new Error('attachment exceeds 20MB')
+    const maxMB = Number(this.getSetting('attachmentMaxMB', 20))
+    if (maxMB > 0 && size > maxMB * 1024 * 1024) {
+      throw new Error(`附件 ${size} 字节超过单件上限 ${maxMB}MB（设置 → 附件）`)
+    }
+    const totalMB = Number(this.getSetting('attachmentMaxTotalMB', 1024))
+    if (totalMB > 0) {
+      const used = this.#lib(library).prepare('SELECT COALESCE(SUM(bytes),0) AS n FROM attachments').get().n
+      if (Number(used) + size > totalMB * 1024 * 1024) {
+        throw new Error(`附件总量将超过单库上限 ${totalMB}MB（设置 → 附件）`)
+      }
+    }
     const id = randomUUID()
     const dir = join(attachmentDir(this.root, library), id)
     mkdirSync(dir, { recursive: true })
@@ -428,6 +438,15 @@ export class KnowledgeStore {
         `SELECT id, name, path, bytes, sha256, pushed FROM attachments WHERE knowledge_id = ?`,
       )
       .all(knowledgeId)
+  }
+
+  getAttachment(library, id) {
+    const db = this.#lib(library)
+    return (
+      db
+        .prepare('SELECT id, knowledge_id AS knowledgeId, name, path, bytes, sha256, pushed FROM attachments WHERE id = ?')
+        .get(id) ?? null
+    )
   }
 
   /** Files the remote has not received yet, belonging to the given entries. */

@@ -18,6 +18,30 @@ function readOwnVersion() {
   }
 }
 
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'svg'])
+const MIME = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  bmp: 'image/bmp', avif: 'image/avif', svg: 'image/svg+xml',
+  pdf: 'application/pdf', txt: 'text/plain; charset=utf-8', md: 'text/markdown; charset=utf-8',
+  json: 'application/json; charset=utf-8', csv: 'text/csv; charset=utf-8', log: 'text/plain; charset=utf-8',
+  zip: 'application/zip', gz: 'application/gzip', tar: 'application/x-tar', '7z': 'application/x-7z-compressed',
+  doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+function attachmentExt(name) {
+  return String(name || '').split('.').pop().toLowerCase()
+}
+
+function attachmentKind(name) {
+  return IMAGE_EXT.has(attachmentExt(name)) ? 'image' : 'file'
+}
+
+function attachmentMime(name) {
+  return MIME[attachmentExt(name)] || 'application/octet-stream'
+}
+
 function json(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -198,8 +222,35 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, {
             entry: store.getEntry(lib, id),
             revisions: store.listRevisions(lib, id),
-            attachments: store.listAttachments(lib, id),
+            attachments: store.listAttachments(lib, id).map((row) => ({
+              id: row.id,
+              name: row.name,
+              bytes: row.bytes,
+              pushed: row.pushed,
+              kind: attachmentKind(row.name),
+            })),
           })
+        }
+        if (path === 'attachment') {
+          const lib = q.get('lib')
+          const id = q.get('id')
+          const row = store.getAttachment(lib, id)
+          if (!row) return json(res, 404, { error: 'attachment not found' })
+          let data
+          try {
+            data = readFileSync(row.path)
+          } catch {
+            return json(res, 410, { error: 'attachment file missing locally' })
+          }
+          const inline = q.get('inline') === '1'
+          const type = attachmentMime(row.name)
+          res.writeHead(200, {
+            'content-type': type,
+            'content-length': String(data.length),
+            'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.name || 'attachment')}`,
+            'cache-control': 'private, max-age=60',
+          })
+          return res.end(data)
         }
         if (path === 'uncertain') {
           const libs = store.listLibraries().map((l) => ({ library: l.name, items: store.listUncertain(l.name) }))
@@ -566,14 +617,25 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, await store.restoreBackup(body.path))
         }
         if (path === 'test-connection') {
-          const remote = createMysqlRemote(body)
+          let remote
           try {
-            const databases = await remote.listDatabases()
-            return json(res, 200, { ok: true, databases })
+            remote = createMysqlRemote({ ...body, connectTimeout: Number(body.connectTimeoutSec) * 1000 || 8000 })
+          } catch (error) {
+            return json(res, 200, { ok: false, error: String(error?.message ?? error) })
+          }
+          const timeout = new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), 20000))
+          try {
+            const outcome = await Promise.race([remote.listDatabases().then((databases) => ({ databases })), timeout])
+            if (outcome.timedOut) return json(res, 200, { ok: false, error: '连接超时（20 秒）：检查主机、端口、防火墙，或数据库是否允许远程登录' })
+            return json(res, 200, { ok: true, databases: outcome.databases })
           } catch (error) {
             return json(res, 200, { ok: false, error: String(error?.message ?? error) })
           } finally {
-            await remote.close()
+            try {
+              await Promise.race([remote.close(), new Promise((resolve) => setTimeout(resolve, 1500))])
+            } catch {
+              /* ignore */
+            }
           }
         }
         if (path === 'connect/save') {
