@@ -374,8 +374,8 @@ export function createApiHandler(getStore, options = {}) {
           try {
             const data = readFileSync(file)
             res.writeHead(200, {
-              'content-type': 'application/json; charset=utf-8',
-              'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.split(/[\/]/).pop() || 'backup.dshk')}`,
+              'content-type': 'application/octet-stream',
+              'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.split(/[\\/]/).pop() || 'backup.dshk')}`,
               'cache-control': 'no-store',
             })
             return res.end(data)
