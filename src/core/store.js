@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { loadSettingsFile, saveSettingsFile } from './settings-file.js'
 import { LIB_SCHEMA, META_SCHEMA } from './schema.js'
 import {
   DEFAULT_ROOT,
@@ -33,11 +35,14 @@ export function contentHash(title, body, tags) {
 }
 
 export class KnowledgeStore {
-  constructor({ root = DEFAULT_ROOT } = {}) {
+  constructor({ root = DEFAULT_ROOT, home = homedir() } = {}) {
     this.root = root
+    this.home = home
     this.meta = null
     this.libs = new Map()
     this.chain = Promise.resolve()
+    this.settingsFile = null
+    this.settings = { version: 1, connections: {}, settings: {} }
   }
 
   /** Serialize every write so concurrent sessions cannot interleave. */
@@ -74,6 +79,8 @@ export class KnowledgeStore {
           this.meta.exec("ALTER TABLE kb_connection ADD COLUMN password TEXT NOT NULL DEFAULT ''")
         }
       }
+      this.#loadSettings()
+      this.#migrateLegacySettings()
       const exists = this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(MAIN_LIBRARY)
       if (!exists) {
         this.meta
@@ -85,6 +92,60 @@ export class KnowledgeStore {
       this.#openLib(MAIN_LIBRARY)
       return this
     })
+  }
+
+  #loadSettings() {
+    const loaded = loadSettingsFile(this.home)
+    this.settingsFile = loaded.file
+    this.settings = loaded.data
+    if (loaded.created) this.#persistSettings()
+  }
+
+  #persistSettings() {
+    this.settings = saveSettingsFile(this.settingsFile, this.settings)
+  }
+
+  /**
+   * Old builds kept the settings in kb_setting and the connection password in
+   * a kb_connection column, and the one before that in the host credential
+   * file. Move both into ~/.dsh/dsh-knowledge-manager.json and clear the old
+   * copies so there is exactly one place left.
+   */
+  #migrateLegacySettings() {
+    // One-shot: the old copies are read on the first start after the update,
+    // then a marker in the file stops every later start from looking again.
+    if (this.settings.migration?.legacySettingsDone) return
+    try {
+      const rows = this.meta.prepare('SELECT key, value FROM kb_setting').all()
+      for (const row of rows) {
+        if (Object.prototype.hasOwnProperty.call(this.settings.settings, row.key)) continue
+        try {
+          this.settings.settings[row.key] = JSON.parse(row.value)
+        } catch {
+          this.settings.settings[row.key] = row.value
+        }
+      }
+      if (rows.length) this.meta.exec('DELETE FROM kb_setting')
+    } catch {
+      /* an older database without kb_setting */
+    }
+    try {
+      const conns = this.meta.prepare("SELECT id, password FROM kb_connection WHERE password <> ''").all()
+      for (const row of conns) {
+        const entry = { ...(this.settings.connections[row.id] || {}) }
+        if (!entry.password) entry.password = row.password
+        this.settings.connections[row.id] = entry
+      }
+      if (conns.length) this.meta.exec("UPDATE kb_connection SET password = ''")
+    } catch {
+      /* no legacy password column */
+    }
+    this.settings.migration = {
+      ...(this.settings.migration || {}),
+      legacySettingsDone: true,
+      at: new Date().toISOString(),
+    }
+    this.#persistSettings()
   }
 
   #openLib(name) {
@@ -638,9 +699,10 @@ export class KnowledgeStore {
     const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
     const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
     const existing = id ? this.getConnection(id) : null
-    const stored = id ? this.meta.prepare('SELECT password FROM kb_connection WHERE id = ?').get(id) : null
     const nextPassword =
-      password === undefined || password === null ? String(stored?.password ?? '') : String(password)
+      password === undefined || password === null
+        ? String(this.settings.connections[id]?.password ?? '')
+        : String(password)
     const attachments =
       pushAttachments === undefined || pushAttachments === null
         ? existing
@@ -650,15 +712,22 @@ export class KnowledgeStore {
     return this.run(() => {
       this.meta
         .prepare(
-          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, password, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET host = excluded.host, port = excluded.port, user = excluded.user,
-             tls = excluded.tls, push_attachments = excluded.push_attachments, password = excluded.password`,
+             tls = excluded.tls, push_attachments = excluded.push_attachments`,
         )
-        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, nextPassword, existing?.createdAt ?? created_at())
+        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, existing?.createdAt ?? created_at())
       if (existing && existing.id !== nextId) {
         this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(existing.id)
+        delete this.settings.connections[existing.id]
       }
+      if (nextPassword) {
+        this.settings.connections[nextId] = { ...(this.settings.connections[nextId] || {}), password: nextPassword }
+      } else if (!this.settings.connections[nextId]) {
+        this.settings.connections[nextId] = {}
+      }
+      this.#persistSettings()
       return this.getConnection(nextId)
     })
   }
@@ -681,31 +750,40 @@ export class KnowledgeStore {
     const row =
       this.meta
         .prepare(
-          `SELECT id, host, port, user, tls, push_attachments AS pushAttachments, password,
+          `SELECT id, host, port, user, tls, push_attachments AS pushAttachments,
                   created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
            FROM kb_connection WHERE id = ?`,
         )
         .get(id) ?? null
     if (!row) return null
-    const { password, ...rest } = row
-    return { ...rest, hasPassword: Boolean(password) }
+    return { ...row, hasPassword: Boolean(this.connectionPassword(id)) }
   }
 
   listConnections() {
     return this.meta
       .prepare(
         `SELECT id, host, port, user, tls, push_attachments AS pushAttachments,
-                (password <> '') AS hasPassword, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
+                created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
          FROM kb_connection ORDER BY created_at`,
       )
       .all()
-      .map((row) => ({ ...row, hasPassword: Boolean(row.hasPassword) }))
+      .map((row) => ({ ...row, hasPassword: Boolean(this.connectionPassword(row.id)) }))
   }
 
   /** The password never leaves this method; callers must not ship it to the UI. */
   connectionPassword(id) {
-    const row = this.meta.prepare('SELECT password FROM kb_connection WHERE id = ?').get(id)
-    return String(row?.password ?? '')
+    return String(this.settings.connections[id]?.password ?? '')
+  }
+
+  removeConnection(id) {
+    return this.run(() => {
+      this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(id)
+      if (this.settings.connections[id]) {
+        delete this.settings.connections[id]
+        this.#persistSettings()
+      }
+      return { ok: true }
+    })
   }
 
   markConnection(id, { at = created_at(), error = '' } = {}) {
@@ -1042,33 +1120,17 @@ export class KnowledgeStore {
   }
 
   getSetting(key, fallback = null) {
-    const row = this.meta.prepare('SELECT value FROM kb_setting WHERE key = ?').get(key)
-    if (!row) return fallback
-    try {
-      return JSON.parse(row.value)
-    } catch {
-      return fallback
-    }
+    return Object.prototype.hasOwnProperty.call(this.settings.settings, key) ? this.settings.settings[key] : fallback
   }
 
   setSettings(values) {
-    const now = new Date().toISOString()
-    for (const [key, value] of Object.entries(values || {})) {
-      this.meta.prepare('INSERT INTO kb_setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, JSON.stringify(value), now)
-    }
+    for (const [key, value] of Object.entries(values || {})) this.settings.settings[key] = value
+    this.#persistSettings()
     return this.listSettings()
   }
 
   listSettings() {
-    const out = {}
-    for (const row of this.meta.prepare('SELECT key, value FROM kb_setting').all()) {
-      try {
-        out[row.key] = JSON.parse(row.value)
-      } catch {
-        /* skip */
-      }
-    }
-    return out
+    return { ...this.settings.settings }
   }
 
   async pruneBackups(days = 30) {

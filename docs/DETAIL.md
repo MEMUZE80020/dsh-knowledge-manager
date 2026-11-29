@@ -28,6 +28,8 @@
 
 连接级字段 `kb_connection.push_attachments`（0/1）决定该连接是否上传附件；新建连接取全局默认值。
 
+所有设置与外部连接密码存放在 `~/.dsh/dsh-knowledge-manager.json`。旧版本留在 `kb_setting` / `kb_connection.password` 的内容只在升级后首次启动时复制一次（文件里带迁移标记，之后不再扫描），并清空旧副本。
+
 ## 限制
 
 - 仅 Desktop / Web 侧栏提供界面；CLI 不提供。

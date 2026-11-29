@@ -717,7 +717,7 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, { ok: true, connection: conn })
         }
         if (path === 'disconnect') {
-          store.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(body.id)
+          await store.removeConnection(body.id)
           return json(res, 200, { ok: true })
         }
         if (path === 'sync') {
