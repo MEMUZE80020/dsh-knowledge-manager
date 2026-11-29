@@ -1,5 +1,6 @@
 import { createMysqlRemote, remotePrefixFor } from './remote.js'
 import { syncLibrary } from './sync.js'
+import { MAIN_LIBRARY } from './paths.js'
 
 /**
  * Sync every saved connection: discover its databases, build local replicas,
@@ -21,25 +22,31 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
       // Only databases this plugin created for this account are touched; every
       // other database on the server (including another account's) is ignored.
       const prefix = remotePrefixFor(conn.user)
+      const defaultRemote = `${prefix}main`
       let databases = (await remote.listDatabases()).filter((name) => String(name).startsWith(prefix))
-      if (!databases.length) {
-        const fresh = `${prefix}main`
+      // The default remote always exists: it is where the local main library is
+      // backed up, so an empty one must not be skipped.
+      if (!databases.includes(defaultRemote)) {
         if (typeof remote.createDatabase === 'function') {
           try {
-            await remote.createDatabase(fresh)
+            await remote.createDatabase(defaultRemote)
           } catch (error) {
             throw new Error(
-              `无法创建远程库 ${fresh}：${String(error?.message ?? error)}。请给账号授权 \`${prefix}%\`（见部署手册 3.2），或让管理员预先建好这个库并授权`,
+              `无法创建远程库 ${defaultRemote}：${String(error?.message ?? error)}。请给账号授权 \`${prefix}%\`（见部署手册 3.2），或让管理员预先建好这个库并授权`,
             )
           }
         }
-        databases = [fresh]
+        databases = [defaultRemote, ...databases]
       }
       for (const db of databases) {
-        const library = String(db).slice(prefix.length)
-        // An empty remote database has nothing to mirror yet; creating a local
-        // replica for it is what used to leave blank libraries in the panel.
-        if (!store.hasLibrary(library)) {
+        const suffix = String(db).slice(prefix.length)
+        // dshkb_<account>_main is the cloud copy of the local main library;
+        // other suffixes are mirrors of their own remote database.
+        const library = suffix === 'main' ? MAIN_LIBRARY : suffix
+        const isMain = library === MAIN_LIBRARY
+        if (!isMain && !store.hasLibrary(library)) {
+          // An empty remote database has nothing to mirror yet; creating a local
+          // replica for it is what used to leave blank libraries in the panel.
           let remoteRows = 0
           try {
             remoteRows = typeof remote.countKnowledge === 'function' ? await remote.countKnowledge(db) : 1
@@ -49,7 +56,9 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
           if (!remoteRows) continue
         }
         await remote.ensureSchema(db)
-        await store.ensureLibrary(library, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
+        if (!isMain) {
+          await store.ensureLibrary(library, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
+        }
         const ids = store.allIds(library)
         if (ids.length) await store.snapshotRows(library, ids, 'sync')
         results.push(
