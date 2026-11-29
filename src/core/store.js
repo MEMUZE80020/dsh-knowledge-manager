@@ -92,6 +92,7 @@ export class KnowledgeStore {
       }
       this.#openLib(MAIN_LIBRARY)
       this.pruneEmptyLibraries()
+      this.pruneQueue()
       this.#sweepLibraryFiles()
       return this
     })
@@ -865,6 +866,26 @@ export class KnowledgeStore {
       removed += 1
     }
     return removed
+  }
+
+  /** Rows queued for a library that no longer exists are just noise. */
+  pruneQueue() {
+    try {
+      return this.meta
+        .prepare('DELETE FROM kb_queue WHERE lib NOT IN (SELECT name FROM kb_library)')
+        .run().changes
+    } catch {
+      return 0
+    }
+  }
+
+  /** A successful sync answers everything queued for that library. */
+  clearQueue(library) {
+    try {
+      return this.meta.prepare('DELETE FROM kb_queue WHERE lib = ?').run(library).changes
+    } catch {
+      return 0
+    }
   }
 
   /** Delete .db / -wal / -shm files whose library row no longer exists. */

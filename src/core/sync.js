@@ -37,6 +37,7 @@ export async function syncLibrary({
     store.meta
       .prepare('INSERT OR REPLACE INTO kb_cursor(lib, pulled_at, pushed_at) VALUES (?, ?, ?)')
       .run(library, nowIso, nowIso)
+    store.clearQueue?.(library)
     return { library, applied, pushed, attachmentsApplied, attachmentsPushed, manual }
   }
 
