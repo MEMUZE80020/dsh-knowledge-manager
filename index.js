@@ -40,25 +40,10 @@ export function apply(ctx, config = {}) {
       return store
     }
 
-    // The credential service is read from a context that declares it: a scoped
-    // context without the declaration cannot see it, which silently dropped the
-    // database password and made sync connect with no password at all.
-    let credentials
-    try {
-      ctx.inject(['credentials'], (scoped) => {
-        credentials = scoped.credentials ?? scoped.get?.('credentials')
-        return () => {
-          credentials = undefined
-        }
-      })
-    } catch {
-      credentials = undefined
-    }
-
     try {
       ctx.inject(['webServer'], (scoped) => {
         try {
-          disposers.push(registerApi(scoped, getStore, () => credentials))
+          disposers.push(registerApi(scoped, getStore))
         } catch (err) {
           try {
             ctx.logger?.warn?.(`[knowledge] api routes failed: ${err?.message ?? err}`)
@@ -138,12 +123,11 @@ export function apply(ctx, config = {}) {
 
     // Background sync: once at startup (pull → push → backup) and then on an interval.
     if (config?.sync !== false) {
-      const credentials = ctx.get?.('credentials')
       const runSync = async () => {
         try {
           await ready
           if (!store.listConnections().length) return
-          await syncAllLibraries({ store, credentials })
+          await syncAllLibraries({ store })
         } catch (err) {
           try {
             ctx.logger?.warn?.(`[knowledge] sync failed: ${err?.message ?? err}`)

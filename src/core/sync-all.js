@@ -1,16 +1,5 @@
 import { createMysqlRemote, remotePrefixFor } from './remote.js'
-import { credentialKeyFor } from './credential-key.js'
 import { syncLibrary } from './sync.js'
-
-async function readPassword(credentials, connectionId) {
-  if (!credentials?.readRecord) return ''
-  try {
-    const record = await credentials.readRecord(credentialKeyFor(connectionId))
-    return record?.payload?.password ?? ''
-  } catch {
-    return ''
-  }
-}
 
 /**
  * Sync every saved connection: discover its databases, build local replicas,
@@ -20,7 +9,7 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
   const connections = onlyId ? [store.getConnection(onlyId)].filter(Boolean) : store.listConnections()
   const results = []
   for (const conn of connections) {
-    const password = await readPassword(credentials, conn.id)
+    const password = store.connectionPassword(conn.id)
     const remote = remoteFactory({
       host: conn.host,
       port: conn.port,

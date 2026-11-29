@@ -5,7 +5,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createMysqlRemote } from './core/remote.js'
-import { credentialKeyFor } from './core/credential-key.js'
 import { syncAllLibraries } from './core/sync-all.js'
 
 const VERSION = readOwnVersion()
@@ -157,7 +156,6 @@ async function readJson(req) {
 
 export function createApiHandler(getStore, options = {}) {
   return async (req, res) => {
-    const creds = typeof options.getCredentials === 'function' ? options.getCredentials() : options.credentials
     const rejection = requestRejection(req, resolveConnection(options.getConnection))
     if (rejection !== undefined) {
       const error = rejection === 401 ? 'unauthorized' : rejection === 403 ? 'forbidden' : 'unavailable'
@@ -360,13 +358,8 @@ export function createApiHandler(getStore, options = {}) {
         }
         if (path === 'credential-status') {
           const id = q.get('id') || ''
-          let saved = false
-          try {
-            saved = Boolean(await creds?.readRecord?.(credentialKeyFor(id)))
-          } catch {
-            saved = false
-          }
-          return json(res, 200, { available: Boolean(creds?.readRecord), saved })
+          const row = store.getConnection(id)
+          return json(res, 200, { available: true, saved: Boolean(row?.hasPassword), storage: 'local' })
         }
         if (path === 'backups') {
           return json(res, 200, { backups: store.listBackups(q.get('lib') || undefined) })
@@ -707,7 +700,6 @@ export function createApiHandler(getStore, options = {}) {
           }
         }
         if (path === 'connect/save') {
-          const previous = body.id ? store.getConnection(body.id) : null
           const conn = await store.saveConnection({
             id: body.id || '',
             host: body.host,
@@ -715,61 +707,22 @@ export function createApiHandler(getStore, options = {}) {
             user: body.user,
             tls: body.tls,
             pushAttachments: body.pushAttachments,
+            password: body.password,
           })
-          const moved = Boolean(previous && previous.id !== conn.id)
-          let passwordSaved = false
-          if (body.password) {
-            if (!creds?.modifyRecord) {
-              return json(res, 200, { ok: false, error: '当前 DSH 版本没有可用的凭据服务，密码没有保存' })
-            }
-            try {
-              await creds.modifyRecord(credentialKeyFor(conn.id), async () => ({
-                kind: 'database-login',
-                payload: { password: body.password, host: body.host, user: body.user },
-              }))
-              passwordSaved = true
-            } catch (error) {
-              return json(res, 200, { ok: false, error: `密码保存失败：${String(error?.message ?? error)}` })
-            }
-          } else if (moved && creds?.readRecord && creds?.modifyRecord) {
-            // The host/port/user changed and the user did not retype the password:
-            // carry the stored record over to the new key instead of losing it.
-            try {
-              const existing = await creds.readRecord(credentialKeyFor(previous.id))
-              if (existing) await creds.modifyRecord(credentialKeyFor(conn.id), async () => existing)
-            } catch {
-              /* a failed move leaves the old record in place */
-            }
-          }
-          if (moved) {
-            try {
-              await creds?.deleteRecord?.(credentialKeyFor(previous.id))
-            } catch {
-              /* ignore */
-            }
-          }
-          return json(res, 200, { ok: true, connection: conn, passwordSaved })
+          const passwordSaved = Boolean(body.password) || Boolean(conn.hasPassword)
+          return json(res, 200, { ok: true, connection: conn, passwordSaved, passwordStorage: 'local' })
         }
         if (path === 'connect/attachments') {
           const conn = await store.setConnectionAttachments(body.id, body.enabled !== false)
           return json(res, 200, { ok: true, connection: conn })
         }
         if (path === 'disconnect') {
-          const conn = store.getConnection(body.id)
-          if (conn) {
-            store.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(body.id)
-            try {
-              await creds?.deleteRecord?.(credentialKeyFor(conn.id))
-            } catch {
-              /* ignore */
-            }
-          }
+          store.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(body.id)
           return json(res, 200, { ok: true })
         }
         if (path === 'sync') {
           const results = await syncAllLibraries({
             store,
-            credentials: creds,
             onlyId: body.connectionId,
           })
           return json(res, 200, { results })
@@ -827,7 +780,7 @@ export function createApiHandler(getStore, options = {}) {
   }
 }
 
-export function registerApi(ctx, getStore, getCredentials) {
+export function registerApi(ctx, getStore) {
   const webServer = ctx.get?.('webServer') ?? ctx.webServer
   if (!webServer) return () => {}
 
@@ -849,7 +802,6 @@ export function registerApi(ctx, getStore, getCredentials) {
   }
 
   const handler = createApiHandler(getStore, {
-    getCredentials: () => (typeof getCredentials === 'function' ? getCredentials() : ctx.get?.('credentials')),
     // Resolved per request: the connection service may mount after the routes do.
     getConnection: () => (gateCtx ?? ctx).get?.('connection') ?? (gateCtx ?? ctx).connection,
   })

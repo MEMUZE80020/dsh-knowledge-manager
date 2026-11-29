@@ -971,10 +971,8 @@ window.__ModuleLoader__.load({
                 key === 'password' && pwdStatus
                   ? h('div', { style: { ...muted, marginTop: 4, color: pwdStatus.saved ? '#2e9a6a' : '#c0392b' } },
                       pwdStatus.saved
-                        ? '已保存到 DSH 凭据服务'
-                        : pwdStatus.available
-                          ? '还没保存密码：填写后点保存，否则同步会以空密码连接'
-                          : '凭据服务不可用，密码无法保存',
+                        ? '已保存在本机（不随云端同步）'
+                        : '还没保存密码：填写后点保存，否则同步会以空密码连接',
                     )
                   : null,
               ),
@@ -1018,7 +1016,7 @@ window.__ModuleLoader__.load({
               result.ok === null
                 ? h('div', { style: muted }, '连接中…')
                 : result.saved
-                  ? h('div', null, `${editing ? '连接已更新。' : '连接已保存。'}${result.passwordSaved ? '密码已存入 DSH 凭据服务；' : form.password ? '密码未能保存，请重试；' : '密码未填写（沿用已保存的密码）；'}可回到库列表点「立即同步」。`)
+                  ? h('div', null, `${editing ? '连接已更新。' : '连接已保存。'}${result.passwordSaved ? '密码已保存在本机；' : form.password ? '密码未能保存，请重试；' : '密码未填写（沿用已保存的密码）；'}可回到库列表点「立即同步」。`)
                   : result.ok
                     ? h('div', null, `连接成功，发现 ${result.databases.length} 个库：${result.databases.join('、') || '（无）'}`)
                     : h('div', { style: { color: 'crimson' } }, `失败：${result.error}`),

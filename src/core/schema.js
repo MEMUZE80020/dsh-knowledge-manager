@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS kb_connection (
   port       INTEGER NOT NULL DEFAULT 3306,
   user       TEXT NOT NULL,
   tls        INTEGER NOT NULL DEFAULT 0,
+  password   TEXT NOT NULL DEFAULT '',
   push_attachments INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   last_sync_at TEXT NOT NULL DEFAULT '',

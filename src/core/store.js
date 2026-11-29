@@ -70,6 +70,9 @@ export class KnowledgeStore {
         if (!connColumns.includes('push_attachments')) {
           this.meta.exec('ALTER TABLE kb_connection ADD COLUMN push_attachments INTEGER NOT NULL DEFAULT 1')
         }
+        if (!connColumns.includes('password')) {
+          this.meta.exec("ALTER TABLE kb_connection ADD COLUMN password TEXT NOT NULL DEFAULT ''")
+        }
       }
       const exists = this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(MAIN_LIBRARY)
       if (!exists) {
@@ -630,11 +633,14 @@ export class KnowledgeStore {
    * - `pushAttachments` defaults to the global setting for new rows and keeps
    *   the stored value for an edit that does not say anything about it.
    */
-  async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments }) {
+  async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments, password }) {
     if (!host || !user) throw new Error('host and user are required')
     const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
     const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
     const existing = id ? this.getConnection(id) : null
+    const stored = id ? this.meta.prepare('SELECT password FROM kb_connection WHERE id = ?').get(id) : null
+    const nextPassword =
+      password === undefined || password === null ? String(stored?.password ?? '') : String(password)
     const attachments =
       pushAttachments === undefined || pushAttachments === null
         ? existing
@@ -644,12 +650,12 @@ export class KnowledgeStore {
     return this.run(() => {
       this.meta
         .prepare(
-          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, password, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET host = excluded.host, port = excluded.port, user = excluded.user,
-             tls = excluded.tls, push_attachments = excluded.push_attachments`,
+             tls = excluded.tls, push_attachments = excluded.push_attachments, password = excluded.password`,
         )
-        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, existing?.createdAt ?? created_at())
+        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, nextPassword, existing?.createdAt ?? created_at())
       if (existing && existing.id !== nextId) {
         this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(existing.id)
       }
@@ -672,17 +678,34 @@ export class KnowledgeStore {
   }
 
   getConnection(id) {
-    return (
+    const row =
       this.meta
-        .prepare('SELECT id, host, port, user, tls, push_attachments AS pushAttachments, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection WHERE id = ?')
+        .prepare(
+          `SELECT id, host, port, user, tls, push_attachments AS pushAttachments, password,
+                  created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
+           FROM kb_connection WHERE id = ?`,
+        )
         .get(id) ?? null
-    )
+    if (!row) return null
+    const { password, ...rest } = row
+    return { ...rest, hasPassword: Boolean(password) }
   }
 
   listConnections() {
     return this.meta
-      .prepare('SELECT id, host, port, user, tls, push_attachments AS pushAttachments, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection ORDER BY created_at')
+      .prepare(
+        `SELECT id, host, port, user, tls, push_attachments AS pushAttachments,
+                (password <> '') AS hasPassword, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
+         FROM kb_connection ORDER BY created_at`,
+      )
       .all()
+      .map((row) => ({ ...row, hasPassword: Boolean(row.hasPassword) }))
+  }
+
+  /** The password never leaves this method; callers must not ship it to the UI. */
+  connectionPassword(id) {
+    const row = this.meta.prepare('SELECT password FROM kb_connection WHERE id = ?').get(id)
+    return String(row?.password ?? '')
   }
 
   markConnection(id, { at = created_at(), error = '' } = {}) {
