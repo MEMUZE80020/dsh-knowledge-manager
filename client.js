@@ -115,6 +115,7 @@ window.__ModuleLoader__.load({
         group: '知识',
         items: [
           { key: 'entries', label: '条目管理', hint: '搜索、筛选、详情与历史' },
+          { key: 'trash', label: '已删除条目', hint: '墓碑与还原' },
           { key: 'added', label: '新增记录', hint: '常规浅绿 / 敏感浅红' },
           { key: 'uncertain', label: '疑似记录', hint: '待归类，批量处理' },
         ],
@@ -124,8 +125,7 @@ window.__ModuleLoader__.load({
         items: [
           { key: 'libs', label: '本地库', hint: '本机的知识库与占用' },
           { key: 'cloud', label: '云端库', hint: '连接地址与云端副本' },
-          { key: 'sync', label: '同步与备份', hint: '队列、备份与回滚' },
-          { key: 'trash', label: '已删除', hint: '墓碑与还原' },
+          { key: 'sync', label: '备份与恢复', hint: '手动备份、导入与回滚' },
           { key: 'settings', label: '设置', hint: '同步、备份、注入与安全' },
         ],
       },
@@ -848,10 +848,46 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function QueueDialog({ onClose }) {
+      const [state, setState] = useState(null)
+      const [error, setError] = useState('')
+      useEffect(() => {
+        let alive = true
+        api('state')
+          .then((data) => { if (alive) setState(data) })
+          .catch((e) => { if (alive) setError(String(e?.message || e)) })
+        return () => { alive = false }
+      }, [])
+      const rows = state?.queue ?? []
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onClose },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 560, maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', border: hair, display: 'flex', flexDirection: 'column', gap: 8 }, onClick: (e) => e.stopPropagation() },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, `同步队列${state ? `（${rows.length}）` : ''}`),
+          error ? h('div', { style: { color: '#c0392b' } }, `读取失败：${error}`) : null,
+          !state && !error ? h('div', { style: muted }, '加载中…') : null,
+          ...(rows.length
+            ? rows.map((row) =>
+                h('div', { key: row.createdAt, style: { ...muted, borderTop: hair, paddingTop: 6 } },
+                  h('div', null, `${row.lib} · ${row.op} · 尝试 ${row.attempts}`),
+                  h('div', { style: { wordBreak: 'break-all' } }, row.lastError || '（无错误信息）'),
+                ),
+              )
+            : [h('div', { key: 'none', style: muted }, state ? '没有待处理项' : '')]),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: 4 } }, h('button', { style: btn, onClick: onClose }, '关闭')),
+        ),
+      )
+    }
+
     function CloudLibsPage({ onConnect, onEdit }) {
       const [conns, setConns] = useState([])
       const [openList, setOpenList] = useState({})
       const [clouds, setClouds] = useState({})
+      const [queueOpen, setQueueOpen] = useState(false)
+      const [syncing, setSyncing] = useState(false)
+      const [syncMsg, setSyncMsg] = useState('')
       const loadConns = () => fetch(`${API}/connections`).then((r) => r.json()).then((d) => setConns(d.connections || [])).catch(() => {})
       useEffect(() => {
         loadConns()
@@ -870,9 +906,31 @@ window.__ModuleLoader__.load({
         setOpenList((prev) => ({ ...prev, [id]: next }))
         if (next && !clouds[id]) loadCloud(id)
       }
+      const manualSync = async () => {
+        setSyncing(true)
+        setSyncMsg('正在同步…')
+        try {
+          const res = await post('sync', {})
+          const results = res?.results ?? []
+          const errors = results.filter((r) => r.error)
+          const pushed = results.reduce((n, r) => n + Number(r.pushed || 0), 0)
+          const pulled = results.reduce((n, r) => n + (typeof r.appliedCount === 'number' ? r.appliedCount : 0), 0)
+          if (errors.length) setSyncMsg(`同步失败：${errors.map((e) => e.error).join('；')}`)
+          else setSyncMsg(`同步完成：推送 ${pushed} 条，拉取 ${pulled} 条`)
+          loadConns()
+          if (openList[results[0]?.library] === undefined) {
+            /* nothing to refresh */
+          }
+        } catch (error) {
+          setSyncMsg(`同步失败：${error?.message || error}`)
+        } finally {
+          setSyncing(false)
+        }
+      }
       return h(
         Section,
-        { title: '云端库', desc: '一个地址就是一个云端库；同步时每个本地库会写进该账号下以 dshkb_ 开头的独立数据库', actions: h('button', { style: btnPrimary, onClick: onConnect }, '添加连接') },
+        { title: '云端库', desc: '一个地址就是一个云端库；同步时每个本地库会写进该账号下以 dshkb_ 开头的独立数据库', actions: h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', { style: btn, onClick: () => setQueueOpen(true) }, '队列'), h('button', { style: btnPrimary, disabled: syncing, onClick: manualSync }, syncing ? '同步中…' : '手动同步'), h('button', { style: btn, onClick: onConnect }, '添加连接')) },
+        syncMsg ? h('div', { style: muted }, syncMsg) : null,
         h('div', { style: { ...muted, marginTop: 4 } }, `连接（${conns.length}）`),
         ...conns.map((conn) =>
           h(
@@ -913,6 +971,7 @@ window.__ModuleLoader__.load({
               : null,
           ),
         ),
+        queueOpen ? h(QueueDialog, { onClose: () => setQueueOpen(false) }) : null,
       )
     }
 
@@ -1298,6 +1357,7 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState([])
       const [msg, setMsg] = useState('')
       const [busy, setBusy] = useState('')
+      const [pending, setPending] = useState(null)
       const PAGE = 10
       const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setRows(d.backups || [])).catch(() => {})
       useEffect(() => { load() }, [])
@@ -1359,6 +1419,22 @@ window.__ModuleLoader__.load({
               setBusy('')
             }
           } }, busy === 'backup' ? '备份中…' : '立即备份'),
+          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入', h('input', {
+            type: 'file',
+            accept: '.dshk,application/octet-stream',
+            style: { display: 'none' },
+            onChange: async (event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (!file) return
+              try {
+                const dataBase64 = await fileToBase64(file)
+                setPending({ filename: file.name, dataBase64 })
+              } catch (e) {
+                setMsg(`无法读取：${e?.message || e}`)
+              }
+            },
+          })),
           h('button', { style: btn, onClick: toggleAll }, view.length && view.every((r) => selected.includes(r.path)) ? '取消本页' : '全选本页'),
           h('button', { style: btn, disabled: !selected.length || busy === 'delete', onClick: removeSelected }, `删除所选（${selected.length}）`),
         ),
@@ -1378,6 +1454,9 @@ window.__ModuleLoader__.load({
               ),
             )
           : [h('div', { key: 'none', style: muted }, '还没有备份；导入数据时才会自动生成')]),
+        pending
+          ? h(ImportDialog, { filename: pending.filename, dataBase64: pending.dataBase64, onClose: () => setPending(null), onDone: () => { setPending(null); load() } })
+          : null,
         h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } },
           h('button', { style: btn, disabled: page <= 0, onClick: () => setPage((p) => Math.max(0, p - 1)) }, '上一页'),
           h('span', { style: muted }, `${page + 1} / ${pages}`),
@@ -1522,68 +1601,10 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- sync / trash / stats / guide
     function SyncPage() {
-      const { data, error, reload } = useApi('state')
-      const [msg, setMsg] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const manualSync = async () => {
-        setBusy(true)
-        setMsg({ kind: 'info', text: '正在同步…' })
-        try {
-          const res = await post('sync', {})
-          const results = res?.results ?? []
-          const errors = results.filter((r) => r.error)
-          const pushed = results.reduce((n, r) => n + Number(r.pushed || 0), 0)
-          const pulled = results.reduce((n, r) => {
-            if (typeof r.appliedCount === 'number') return n + r.appliedCount
-            if (r.applied && typeof r.applied === 'object') return n + (Number(r.applied.applied) || 0)
-            return n + (Number(r.applied) || 0)
-          }, 0)
-          const files = results.reduce((n, r) => n + Number(r.attachmentsPushed || 0) + Number(r.attachmentsApplied || 0), 0)
-          if (errors.length) setMsg({ kind: 'error', text: `同步失败：${errors.map((e) => e.error).join('；')}` })
-          else if (!pushed && !pulled && !files) setMsg({ kind: 'ok', text: '云端与本地一致，无需同步' })
-          else setMsg({ kind: 'ok', text: `同步完成：推送 ${pushed} 条、附件 ${files} 个，拉取 ${pulled} 条` })
-          reload()
-        } catch (err) {
-          setMsg({ kind: 'error', text: `同步失败：${err?.message || err}` })
-        } finally {
-          setBusy(false)
-        }
-      }
       return h(
         Section,
-        { title: '同步与备份', desc: '启动时拉→推→备份；本地写入即时推送，云端默认 60 秒轮询', actions: h('div', { style: { display: 'flex', gap: 8 } }, h('button', { style: btnPrimary, disabled: busy, onClick: manualSync }, busy ? '同步中…' : '手动同步'), h('button', { style: btn, onClick: reload }, '刷新')) },
-        !data && error
-          ? h(
-              'div',
-              { style: card },
-              h('div', { style: { color: '#c0392b', fontWeight: 600 } }, `状态加载失败：${error}`),
-              h('div', { style: muted }, '面板其余功能仍可用；点「刷新」重试，若一直失败请查看 DSH 日志。'),
-              h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { style: btn, onClick: reload }, '重试')),
-            )
-          : null,
-        !data && !error ? h(Empty, { text: '加载中…' }) : null,
-        data?.broken?.length
-          ? h(
-              'div',
-              { style: { ...card, borderLeft: '3px solid #c0392b' } },
-              h('div', { style: { fontWeight: 600 } }, `有 ${data.broken.length} 个库读不出来`),
-              ...data.broken.map((row) => h('div', { key: row.library, style: muted }, `${row.library}：${row.error}`)),
-            )
-          : null,
-
-        msg
-          ? h('div', { style: { ...card, borderLeft: `3px solid ${msg.kind === 'error' ? '#c0392b' : msg.kind === 'ok' ? '#2e9a6a' : '#888'}` } }, h('div', null, msg.text))
-          : null,
-        h(
-          'div',
-          { style: card },
-          h('div', { style: { fontWeight: 600 } }, '队列'),
-          ...(data?.queue?.length
-            ? data.queue.map((row) => h('div', { key: row.createdAt, style: muted }, `${row.lib} · ${row.op} · 尝试 ${row.attempts} · ${row.lastError}`))
-            : [h('div', { key: 'empty', style: muted }, '没有待处理项')]),
-        ),
+        { title: '备份与恢复', desc: '备份只存在本机；导入、回滚与多选管理都在这里' },
         h(BackupPanel),
-
       )
     }
 
@@ -1591,7 +1612,7 @@ window.__ModuleLoader__.load({
       const { data, reload } = useApi('trash')
       return h(
         Section,
-        { title: '已删除', desc: '墓碑永久保留，可一键还原并双向传播', actions: h('button', { style: btn, onClick: reload }, '刷新') },
+        { title: '已删除条目', desc: '墓碑永久保留，可一键还原并双向传播', actions: h('button', { style: btn, onClick: reload }, '刷新') },
         !data ? h(Empty, { text: '加载中…' }) : null,
         ...(data?.groups ?? []).map((group) =>
           h(
