@@ -174,6 +174,7 @@ DROP TABLE IF EXISTS `dsh_kb_1024`.`dsh_kb_knowledge`, `dsh_kb_1024`.`dsh_kb_rev
 | 同步一直失败 | 侧栏「同步与备份」看待推计数与错误；本地写入不受影响，恢复网络后自动补推 |
 | 同步报 `Access denied ... (using password: NO)` | 连接没有保存密码（“测试连接”用的是表单里的密码，同步用的是凭据服务里存的密码）。打开「库与连接 → 编辑」，密码框下会显示“已保存 / 还没保存”，重新填一次密码点保存，再同步 |
 | 编辑页提示“凭据服务不可用” | 当前 DSH 版本的凭据服务未加载，密码无法保存；升级 DSH 或在插件页重装插件后再试 |
+| DSH 起不来，日志里 `credentials ... credential key segment "host:port:user" must match` | 0.3.5 之前的版本把连接地址直接当凭据键写入，凭据服务下次启动时校验失败。升级插件即可（新键是哈希）；已经卡住的机器：编辑 `~/.dsh/.credentials.yaml`，删掉 `records` 下以 `dsh-knowledge-manager/` 开头、键里带 `:` 的那条，再启动 |
 | 附件推送失败（`packet too large` / `ER_NET_PACKET_TOO_LARGE`） | 正常情况已按 `@@max_allowed_packet` 的一半分片；仍报错说明单包上限异常小，按第三节把 `max_allowed_packet` 调到 4M 以上 |
 | 提示“附件文件在本机缺失” | 附件还没从云端拉回，或该文件只存在于另一台机器；等一次同步，或到那台机器上打开条目 |
 | 附件没有上传 | 检查设置里的「默认推送附件」与库与连接里该连接的「附件同步」是否都开着；敏感条目的附件按设计不上传 |

@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { createMysqlRemote } from './core/remote.js'
+import { credentialKeyFor } from './core/credential-key.js'
 import { syncAllLibraries } from './core/sync-all.js'
 
 const VERSION = readOwnVersion()
@@ -314,7 +315,7 @@ export function createApiHandler(getStore, options = {}) {
           const id = q.get('id') || ''
           let saved = false
           try {
-            saved = Boolean(await creds?.readRecord?.(`dsh-knowledge-manager/${id}`))
+            saved = Boolean(await creds?.readRecord?.(credentialKeyFor(id)))
           } catch {
             saved = false
           }
@@ -659,26 +660,36 @@ export function createApiHandler(getStore, options = {}) {
             tls: body.tls,
             pushAttachments: body.pushAttachments,
           })
-          if (previous && previous.id !== conn.id) {
-            try {
-              await creds?.deleteRecord?.(`dsh-knowledge-manager/${previous.id}`)
-            } catch {
-              /* ignore */
-            }
-          }
+          const moved = Boolean(previous && previous.id !== conn.id)
           let passwordSaved = false
           if (body.password) {
             if (!creds?.modifyRecord) {
               return json(res, 200, { ok: false, error: '当前 DSH 版本没有可用的凭据服务，密码没有保存' })
             }
             try {
-              await creds.modifyRecord(`dsh-knowledge-manager/${conn.id}`, async () => ({
+              await creds.modifyRecord(credentialKeyFor(conn.id), async () => ({
                 kind: 'database-login',
                 payload: { password: body.password, host: body.host, user: body.user },
               }))
               passwordSaved = true
             } catch (error) {
               return json(res, 200, { ok: false, error: `密码保存失败：${String(error?.message ?? error)}` })
+            }
+          } else if (moved && creds?.readRecord && creds?.modifyRecord) {
+            // The host/port/user changed and the user did not retype the password:
+            // carry the stored record over to the new key instead of losing it.
+            try {
+              const existing = await creds.readRecord(credentialKeyFor(previous.id))
+              if (existing) await creds.modifyRecord(credentialKeyFor(conn.id), async () => existing)
+            } catch {
+              /* a failed move leaves the old record in place */
+            }
+          }
+          if (moved) {
+            try {
+              await creds?.deleteRecord?.(credentialKeyFor(previous.id))
+            } catch {
+              /* ignore */
             }
           }
           return json(res, 200, { ok: true, connection: conn, passwordSaved })
@@ -692,7 +703,7 @@ export function createApiHandler(getStore, options = {}) {
           if (conn) {
             store.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(body.id)
             try {
-              await creds?.deleteRecord?.(`dsh-knowledge-manager/${conn.id}`)
+              await creds?.deleteRecord?.(credentialKeyFor(conn.id))
             } catch {
               /* ignore */
             }

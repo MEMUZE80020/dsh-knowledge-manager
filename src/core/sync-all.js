@@ -1,10 +1,11 @@
 import { createMysqlRemote, remotePrefixFor } from './remote.js'
+import { credentialKeyFor } from './credential-key.js'
 import { syncLibrary } from './sync.js'
 
 async function readPassword(credentials, connectionId) {
   if (!credentials?.readRecord) return ''
   try {
-    const record = await credentials.readRecord(`dsh-knowledge-manager/${connectionId}`)
+    const record = await credentials.readRecord(credentialKeyFor(connectionId))
     return record?.payload?.password ?? ''
   } catch {
     return ''
