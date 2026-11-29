@@ -100,6 +100,20 @@ export class KnowledgeStore {
     })
   }
 
+  /**
+   * Read the settings file fresh, apply a change and write it back. The
+   * running process may not be the only writer (a plugin reload leaves an
+   * older instance alive for a moment), and rewriting from stale memory is
+   * how a saved password disappeared on the next start.
+   */
+  #mergeSettings(mutator) {
+    const loaded = loadSettingsFile(this.home)
+    const data = loaded.data
+    mutator(data)
+    this.settings = saveSettingsFile(loaded.file, data)
+    return this.settings
+  }
+
   #loadSettings() {
     const loaded = loadSettingsFile(this.home)
     this.settingsFile = loaded.file
@@ -769,50 +783,53 @@ export class KnowledgeStore {
     if (!host || !user) throw new Error('host and user are required')
     const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
     return this.run(() => {
-      const previous = id ? this.settings.connections[id] : undefined
-      const visible = id ? this.getConnection(id) : null
-      const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
-      const attachments =
-        pushAttachments === undefined || pushAttachments === null
-          ? visible
-            ? visible.pushAttachments !== 0
-            : fallbackAttachments
-          : pushAttachments !== false
-      const entry = {
-        ...(this.settings.connections[nextId] || {}),
-        host,
-        port: Number(port) || 3306,
-        user,
-        tls: Boolean(tls),
-        pushAttachments: attachments,
-        createdAt: previous?.createdAt ?? this.settings.connections[nextId]?.createdAt ?? created_at(),
-      }
-      if (syncSensitive !== undefined && syncSensitive !== null) entry.syncSensitive = syncSensitive === true
-      else if (previous?.syncSensitive !== undefined) entry.syncSensitive = previous.syncSensitive
-      if (password !== undefined && password !== null) entry.password = String(password)
-      else if (previous?.password) entry.password = previous.password
-      this.settings.connections[nextId] = entry
-      if (id && id !== nextId) delete this.settings.connections[id]
-      this.#persistSettings()
+      let conn
+      this.#mergeSettings((data) => {
+        data.connections = data.connections || {}
+        const previous = id ? data.connections[id] : undefined
+        const fallbackAttachments = data.settings?.pushAttachments === false ? false : true
+        const attachments =
+          pushAttachments === undefined || pushAttachments === null
+            ? previous
+              ? previous.pushAttachments !== false
+              : fallbackAttachments
+            : pushAttachments !== false
+        const entry = {
+          ...(data.connections[nextId] || {}),
+          host,
+          port: Number(port) || 3306,
+          user,
+          tls: Boolean(tls),
+          pushAttachments: attachments,
+          createdAt: previous?.createdAt ?? data.connections[nextId]?.createdAt ?? created_at(),
+        }
+        if (syncSensitive !== undefined && syncSensitive !== null) entry.syncSensitive = syncSensitive === true
+        else if (previous?.syncSensitive !== undefined) entry.syncSensitive = previous.syncSensitive
+        if (password !== undefined && password !== null) entry.password = String(password)
+        else if (previous?.password) entry.password = previous.password
+        data.connections[nextId] = entry
+        if (id && id !== nextId) delete data.connections[id]
+        conn = entry
+      })
       return this.getConnection(nextId)
     })
   }
 
   setConnectionAttachments(id, enabled) {
     return this.run(() => {
-      const entry = this.settings.connections[id]
-      if (entry) {
-        entry.pushAttachments = enabled !== false
-        this.#persistSettings()
-      }
+      this.#mergeSettings((data) => {
+        const entry = data.connections?.[id]
+        if (entry) entry.pushAttachments = enabled !== false
+      })
       return this.getConnection(id)
     })
   }
 
   setAllConnectionsAttachments(enabled) {
     return this.run(() => {
-      for (const entry of Object.values(this.settings.connections)) entry.pushAttachments = enabled !== false
-      this.#persistSettings()
+      this.#mergeSettings((data) => {
+        for (const entry of Object.values(data.connections || {})) entry.pushAttachments = enabled !== false
+      })
       return this.listConnections()
     })
   }
@@ -834,8 +851,9 @@ export class KnowledgeStore {
 
   removeConnection(id) {
     return this.run(() => {
-      delete this.settings.connections[id]
-      this.#persistSettings()
+      this.#mergeSettings((data) => {
+        delete data.connections?.[id]
+      })
       return { ok: true }
     })
   }
@@ -939,11 +957,12 @@ export class KnowledgeStore {
   }
 
   markConnection(id, { at = created_at(), error = '' } = {}) {
-    const entry = this.settings.connections[id]
-    if (!entry) return
-    entry.lastSyncAt = at
-    entry.lastError = error
-    this.#persistSettings()
+    this.#mergeSettings((data) => {
+      const entry = data.connections?.[id]
+      if (!entry) return
+      entry.lastSyncAt = at
+      entry.lastError = error
+    })
   }
 
   allIds(library) {
@@ -1543,10 +1562,10 @@ export class KnowledgeStore {
   }
 
   setLibrarySetting(library, key, value) {
-    const entry = { ...(this.settings.libraries?.[library] || {}) }
-    entry[key] = value
-    this.settings.libraries = { ...(this.settings.libraries || {}), [library]: entry }
-    this.#persistSettings()
+    this.#mergeSettings((data) => {
+      data.libraries = data.libraries || {}
+      data.libraries[library] = { ...(data.libraries[library] || {}), [key]: value }
+    })
     return this.listLibrarySettings(library)
   }
 
@@ -1559,8 +1578,10 @@ export class KnowledgeStore {
   }
 
   setSettings(values) {
-    for (const [key, value] of Object.entries(values || {})) this.settings.settings[key] = value
-    this.#persistSettings()
+    this.#mergeSettings((data) => {
+      data.settings = data.settings || {}
+      for (const [key, value] of Object.entries(values || {})) data.settings[key] = value
+    })
     return this.listSettings()
   }
 

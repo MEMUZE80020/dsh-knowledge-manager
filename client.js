@@ -961,7 +961,7 @@ window.__ModuleLoader__.load({
         const controller = typeof AbortController === 'function' ? new AbortController() : null
         const timer = setTimeout(() => controller?.abort(), 25000)
         try {
-          const res = await post('test-connection', { ...form, port: Number(form.port) || 3306 }, controller?.signal)
+          const res = await post('test-connection', { ...form, id: initial?.id || '', port: Number(form.port) || 3306 }, controller?.signal)
           setResult(res)
         } catch (error) {
           const message = error?.name === 'AbortError' ? '测试超时（25 秒）：检查主机、端口与防火墙' : String(error?.message || error)
@@ -1275,7 +1275,7 @@ window.__ModuleLoader__.load({
           'div',
           { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
           h('a', { href: `${API}/export`, download: 'dsh-knowledge.dshk', style: { ...btn, textDecoration: 'none', color: 'inherit' } }, '导出全部数据'),
-          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入数据', h('input', { type: 'file', accept: '.dshk,application/octet-stream,application/json', style: { display: 'none' }, onChange: pickFile })),
+          h('label', { style: { ...btn, cursor: 'pointer', margin: 0 } }, '导入数据', h('input', { type: 'file', accept: '.dshk,application/octet-stream', style: { display: 'none' }, onChange: pickFile })),
           h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: onClear }, '清除插件全部数据'),
         ),
         h('div', { style: muted }, '导出是单个 .dshk 文件，包含所有库、表结构、条目与附件；导出不会产生备份记录。备份的管理在「同步与备份」页。'),
@@ -1347,6 +1347,18 @@ window.__ModuleLoader__.load({
         { style: card },
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('div', { style: { fontWeight: 600, flex: 1 } }, `备份（${rows.length}）`),
+          h('button', { style: btn, disabled: busy === 'backup', onClick: async () => {
+            setBusy('backup')
+            try {
+              const res = await post('backup/create', { label: '手动' })
+              setMsg(res?.ok ? `已创建备份：${res.backup?.name || ''}` : '备份失败')
+              load()
+            } catch (e) {
+              setMsg(`备份失败：${e?.message || e}`)
+            } finally {
+              setBusy('')
+            }
+          } }, busy === 'backup' ? '备份中…' : '立即备份'),
           h('button', { style: btn, onClick: toggleAll }, view.length && view.every((r) => selected.includes(r.path)) ? '取消本页' : '全选本页'),
           h('button', { style: btn, disabled: !selected.length || busy === 'delete', onClick: removeSelected }, `删除所选（${selected.length}）`),
         ),

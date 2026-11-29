@@ -14,11 +14,10 @@ export function encodeArchive(document) {
 
 export function decodeArchive(buffer) {
   const data = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)
-  if (data.length >= MAGIC.length && data.subarray(0, MAGIC.length).equals(MAGIC)) {
-    return JSON.parse(inflateRawSync(data.subarray(MAGIC.length)).toString('utf8'))
+  if (data.length < MAGIC.length || !data.subarray(0, MAGIC.length).equals(MAGIC)) {
+    throw new Error('不是 .dshk 文件')
   }
-  // Legacy plain-JSON backup.
-  return JSON.parse(data.toString('utf8'))
+  return JSON.parse(inflateRawSync(data.subarray(MAGIC.length)).toString('utf8'))
 }
 
 export const ARCHIVE_EXTENSION = '.dshk'

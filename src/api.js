@@ -383,6 +383,38 @@ export function createApiHandler(getStore, options = {}) {
             return json(res, 404, { error: 'backup not found' })
           }
         }
+        if (path === 'cloud-libraries') {
+          const connectionId = q.get('connectionId') || ''
+          const conn = store.getConnection(connectionId)
+          if (!conn) return json(res, 404, { error: 'connection not found' })
+          const remote = createMysqlRemote({
+            host: conn.host,
+            port: conn.port,
+            user: conn.user,
+            password: store.connectionPassword(conn.id),
+            tls: conn.tls === 1,
+          })
+          try {
+            const prefix = remotePrefixFor(conn.user)
+            const names = (await remote.listDatabases()).filter((name) => String(name).startsWith(prefix))
+            const libraries = names
+              .map((db) => ({
+                db,
+                library: db === `${prefix}main` ? MAIN_LIBRARY : String(db).slice(prefix.length),
+                syncSensitive: store.librarySetting(db, 'syncSensitive', false) === true,
+              }))
+              .sort((a, b) => a.db.localeCompare(b.db))
+            return json(res, 200, { libraries })
+          } catch (error) {
+            return json(res, 200, { libraries: [], error: String(error?.message ?? error) })
+          } finally {
+            try {
+              await remote.close?.()
+            } catch {
+              /* ignore */
+            }
+          }
+        }
         if (path === 'credential-status') {
           const id = q.get('id') || ''
           const row = store.getConnection(id)
@@ -732,7 +764,12 @@ export function createApiHandler(getStore, options = {}) {
         if (path === 'test-connection') {
           let remote
           try {
-            remote = createMysqlRemote({ ...body, connectTimeout: Number(body.connectTimeoutSec) * 1000 || 8000 })
+            const stored = body.id ? store.connectionPassword(body.id) : ''
+            remote = createMysqlRemote({
+              ...body,
+              password: body.password || stored,
+              connectTimeout: Number(body.connectTimeoutSec) * 1000 || 8000,
+            })
           } catch (error) {
             return json(res, 200, { ok: false, error: String(error?.message ?? error) })
           }
