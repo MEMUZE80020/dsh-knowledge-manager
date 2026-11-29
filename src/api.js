@@ -175,13 +175,39 @@ export function createApiHandler(getStore, options = {}) {
       }
       if (req.method === 'GET' || req.method === 'HEAD') {
         if (path === '' || path === 'state') {
-          return json(res, 200, {
-            version: VERSION,
-            libraries: store.statsAll(),
-            queue: store.meta.prepare('SELECT lib, op, attempts, last_error AS lastError, created_at AS createdAt FROM kb_queue ORDER BY created_at DESC').all(),
-            backups: store.listBackups(),
-            uncertain: store.listLibraries().reduce((acc, lib) => acc + store.listUncertain(lib.name).length, 0),
-          })
+          // One unreadable library must not blank the whole panel: collect what
+          // works, and report the rest instead of failing the request.
+          const libraries = []
+          const broken = []
+          let uncertain = 0
+          for (const lib of store.listLibraries()) {
+            try {
+              libraries.push({ library: lib.name, ...store.stats(lib.name) })
+            } catch (error) {
+              broken.push({ library: lib.name, error: String(error?.message ?? error) })
+              continue
+            }
+            try {
+              uncertain += store.listUncertain(lib.name).length
+            } catch {
+              /* a library that cannot be read already landed in `broken` */
+            }
+          }
+          let queue = []
+          try {
+            queue = store.meta
+              .prepare('SELECT lib, op, attempts, last_error AS lastError, created_at AS createdAt FROM kb_queue ORDER BY created_at DESC')
+              .all()
+          } catch {
+            /* queue is best effort */
+          }
+          let backups = []
+          try {
+            backups = store.listBackups()
+          } catch {
+            /* backups are best effort */
+          }
+          return json(res, 200, { version: VERSION, libraries, broken, queue, backups, uncertain })
         }
         if (path === 'search') {
           const library = q.get('lib') || ''

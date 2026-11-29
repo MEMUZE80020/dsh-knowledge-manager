@@ -78,18 +78,37 @@ window.__ModuleLoader__.load({
       }
     }
 
-    async function api(path, options) {
-      const res = await fetch(`${API}/${path}`, options)
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
-      return res.json()
+    async function api(path, options = {}, timeoutMs = 30000) {
+      let signal = options.signal
+      let timer = null
+      if (!signal && timeoutMs > 0 && typeof AbortController === 'function') {
+        const controller = new AbortController()
+        signal = controller.signal
+        timer = setTimeout(() => controller.abort(), timeoutMs)
+      }
+      try {
+        const res = await fetch(`${API}/${path}`, { ...options, signal })
+        if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+        return res.json()
+      } catch (error) {
+        if (error?.name === 'AbortError') throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`)
+        throw error
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
     }
+    // Syncs and uploads can legitimately take minutes, so POSTs opt out of the timeout.
     const post = (path, body, signal) =>
-      api(path, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal,
-      })
+      api(
+        path,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal,
+        },
+        0,
+      )
 
     const NAV = [
       {
@@ -1228,7 +1247,7 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- sync / trash / stats / guide
     function SyncPage() {
-      const { data, reload } = useApi('state')
+      const { data, error, reload } = useApi('state')
       const [msg, setMsg] = useState(null)
       const [busy, setBusy] = useState(false)
       const manualSync = async () => {
@@ -1254,7 +1273,25 @@ window.__ModuleLoader__.load({
       return h(
         Section,
         { title: '同步与备份', desc: '启动时拉→推→备份；本地写入即时推送，云端默认 60 秒轮询', actions: h('div', { style: { display: 'flex', gap: 8 } }, h('button', { style: btnPrimary, disabled: busy, onClick: manualSync }, busy ? '同步中…' : '手动同步'), h('button', { style: btn, onClick: reload }, '刷新')) },
-        !data ? h(Empty, { text: '加载中…' }) : null,
+        !data && error
+          ? h(
+              'div',
+              { style: card },
+              h('div', { style: { color: '#c0392b', fontWeight: 600 } }, `状态加载失败：${error}`),
+              h('div', { style: muted }, '面板其余功能仍可用；点「刷新」重试，若一直失败请查看 DSH 日志。'),
+              h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { style: btn, onClick: reload }, '重试')),
+            )
+          : null,
+        !data && !error ? h(Empty, { text: '加载中…' }) : null,
+        data?.broken?.length
+          ? h(
+              'div',
+              { style: { ...card, borderLeft: '3px solid #c0392b' } },
+              h('div', { style: { fontWeight: 600 } }, `有 ${data.broken.length} 个库读不出来`),
+              ...data.broken.map((row) => h('div', { key: row.library, style: muted }, `${row.library}：${row.error}`)),
+            )
+          : null,
+
         msg
           ? h('div', { style: { ...card, borderLeft: `3px solid ${msg.kind === 'error' ? '#c0392b' : msg.kind === 'ok' ? '#2e9a6a' : '#888'}` } }, h('div', null, msg.text))
           : null,
