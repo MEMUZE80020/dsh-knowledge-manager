@@ -455,7 +455,8 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         {
-          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 },
+          style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000, cursor: 'zoom-out' },
+          onClick: onClose,
         },
         h(
           'div',
