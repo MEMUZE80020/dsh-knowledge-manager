@@ -44,6 +44,34 @@ function attachmentMime(name) {
   return MIME[attachmentExt(name)] || 'application/octet-stream'
 }
 
+
+/** A light summary of an archive for the preview tree (no attachment bytes). */
+function summarizeArchive(archive) {
+  const libraries = (archive?.libraries ?? []).map((lib) => {
+    const entries = (lib.entries ?? []).map((entry) => ({
+      id: entry.id,
+      title: entry.title ?? '',
+      tags: entry.tags ?? '',
+      sensitivity: entry.sensitivity ?? 'safe',
+      updatedAt: entry.updated_at ?? entry.updatedAt ?? '',
+      snippet: String(entry.body ?? '').slice(0, 160),
+    }))
+    return {
+      name: lib.name,
+      kind: lib.kind ?? 'remote',
+      entries,
+      counts: {
+        entries: entries.length,
+        attachments: (lib.attachments ?? []).length,
+        revisions: (lib.revisions ?? []).length,
+        tombstones: (lib.tombstones ?? []).length,
+      },
+    }
+  })
+  const total = libraries.reduce((n, lib) => n + lib.entries.length, 0)
+  return { format: archive?.format, exportedAt: archive?.exportedAt ?? '', libraries, total }
+}
+
 function json(res, status, body) {
   const payload = JSON.stringify(body)
   res.writeHead(status, {
@@ -420,6 +448,16 @@ export function createApiHandler(getStore, options = {}) {
           const row = store.getConnection(id)
           return json(res, 200, { available: true, saved: Boolean(row?.hasPassword), storage: 'file' })
         }
+        if (path === 'backup/preview') {
+          const file = q.get('path') || ''
+          const base = join(store.root, 'backup')
+          if (!file.startsWith(base)) return json(res, 403, { error: 'forbidden' })
+          try {
+            return json(res, 200, { ok: true, preview: summarizeArchive(store.readBackup(file)) })
+          } catch (error) {
+            return json(res, 200, { ok: false, error: `无法读取：${String(error?.message ?? error)}` })
+          }
+        }
         if (path === 'backups') {
           return json(res, 200, { backups: store.listBackups(q.get('lib') || undefined) })
         }
@@ -731,6 +769,16 @@ export function createApiHandler(getStore, options = {}) {
             if (out.restored) restored += 1
           }
           return json(res, 200, { restored })
+        }
+        if (path === 'archive-preview') {
+          const dataBase64 = String(body.dataBase64 || '')
+          if (!dataBase64) return json(res, 200, { ok: false, error: '缺少文件内容' })
+          try {
+            const archive = decodeArchive(Buffer.from(dataBase64, 'base64'))
+            return json(res, 200, { ok: true, preview: summarizeArchive(archive) })
+          } catch (error) {
+            return json(res, 200, { ok: false, error: `无法读取：${String(error?.message ?? error)}` })
+          }
         }
         if (path === 'import') {
           let archive = body.archive

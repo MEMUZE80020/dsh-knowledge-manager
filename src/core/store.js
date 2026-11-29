@@ -382,7 +382,7 @@ export class KnowledgeStore {
 
   countSearch(library, { q = '', sessionId = '', tag = '', from = '', to = '', source = '', sensitivity = '' } = {}) {
     const db = this.#lib(library)
-    const where = ['k.deleted = 0']
+    const where = ['1 = 1']
     const params = []
     if (sessionId) { where.push('k.session_id = ?'); params.push(sessionId) }
     if (tag) { where.push('k.tags LIKE ?'); params.push(`%${tag}%`) }
@@ -407,7 +407,7 @@ export class KnowledgeStore {
 
   search(library, { q = '', sessionId = '', tag = '', from = '', to = '', source = '', sensitivity = '', sort = 'relevance', limit = 20, offset = 0 } = {}) {
     const db = this.#lib(library)
-    const where = ['k.deleted = 0']
+    const where = ['1 = 1']
     const params = []
     if (sessionId) {
       where.push('k.session_id = ?')
@@ -444,7 +444,7 @@ export class KnowledgeStore {
       const rows = db
         .prepare(
           `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
-                  k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
+                  k.deleted AS deleted, k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
            FROM knowledge_fts
            JOIN knowledge k ON k.rowid = knowledge_fts.rowid
            WHERE knowledge_fts MATCH ? AND ${where.join(' AND ')}
@@ -458,7 +458,7 @@ export class KnowledgeStore {
     const rows = db
       .prepare(
         `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
-                k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
+                k.deleted AS deleted, k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
          FROM knowledge k
          WHERE ${where.join(' AND ')} ${term ? 'AND (k.title LIKE ? OR k.body LIKE ? OR k.tags LIKE ?)' : ''}
          ORDER BY k.updated_at DESC LIMIT ? OFFSET ?`,
@@ -472,8 +472,9 @@ export class KnowledgeStore {
     const row = db
       .prepare(
         `SELECT id, title, body, tags, session_id AS sessionId, turn_id AS turnId, source, created_by AS createdBy,
-                tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt, flagged_modified AS flaggedModified
-         FROM knowledge WHERE id = ? AND deleted = 0`,
+                tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt, operated_at AS operatedAt,
+                flagged_modified AS flaggedModified, deleted
+         FROM knowledge WHERE id = ?`,
       )
       .get(id)
     return row ?? null

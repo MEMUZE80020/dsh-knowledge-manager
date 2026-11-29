@@ -400,6 +400,7 @@ window.__ModuleLoader__.load({
               })
             : null,
           h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
+          item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
           item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
           chip(library),
           onToggleSensitive
@@ -484,9 +485,12 @@ window.__ModuleLoader__.load({
               'div',
               { style: card },
               h('div', { style: { fontSize: 15, fontWeight: 600 } }, data.entry.title),
-              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, chip(library), chip(data.entry.tier), data.entry.sensitivity === 'sensitive' ? sensitiveChip() : chip(data.entry.sensitivity), chip(data.entry.source)),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                data.entry.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11 } }, '已删除') : null,
+                chip(library), chip(data.entry.tier), data.entry.sensitivity === 'sensitive' ? sensitiveChip() : chip(data.entry.sensitivity), chip(data.entry.source)),
               h('pre', { style: { whiteSpace: 'pre-wrap', margin: 0, font: 'inherit' } }, data.entry.body),
               data.entry.tags ? h('div', { style: muted }, `标签：${data.entry.tags}`) : null,
+              data.entry.deleted ? h('div', { style: { ...muted, color: '#c0392b' } }, '这个条目已删除；可在「已删除条目」里还原。') : null,
             )
           : h(Empty, { text: '条目不存在' }),
         attachments.length
@@ -1189,7 +1193,83 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ArchivePreview({ preview, onClose }) {
+      const [q, setQ] = useState('')
+      const [open, setOpen] = useState(() => Object.fromEntries(((preview?.libraries) || []).map((lib) => [lib.name, true])))
+      const needle = q.trim().toLowerCase()
+      const libraries = (preview?.libraries ?? []).map((lib) => ({
+        ...lib,
+        entries: (lib.entries ?? []).filter((entry) =>
+          !needle ||
+          String(entry.title).toLowerCase().includes(needle) ||
+          String(entry.tags).toLowerCase().includes(needle) ||
+          String(entry.snippet).toLowerCase().includes(needle),
+        ),
+      }))
+      const shown = libraries.reduce((n, lib) => n + lib.entries.length, 0)
+      const body = h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索标题 / 标签 / 内容…', style: input }),
+        h('div', { style: muted }, note()),
+        ...(libraries.length
+          ? libraries.map((lib) =>
+              h('div', { key: lib.name, style: { borderTop: hair, paddingTop: 6 } },
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                  h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12 }, onClick: () => setOpen((prev) => ({ ...prev, [lib.name]: !(prev[lib.name] ?? needle !== '') })) }, open[lib.name] ?? needle !== '' ? '▾' : '▸'),
+                  h('span', { style: { fontWeight: 600 } }, lib.name),
+                  h('span', { style: muted }, `${lib.entries.length} 条 · 附件 ${lib.counts.attachments} · 修订 ${lib.counts.revisions} · 墓碑 ${lib.counts.tombstones}`),
+                ),
+                (open[lib.name] ?? needle !== '')
+                  ? h('div', { style: { marginLeft: 22, display: 'flex', flexDirection: 'column', gap: 2 } },
+                      ...(lib.entries.length
+                        ? lib.entries.slice(0, 300).map((entry) =>
+                            h('div', { key: entry.id, style: { ...muted, display: 'flex', gap: 6, alignItems: 'baseline' } },
+                              h('span', { style: { color: entry.sensitivity === 'sensitive' ? '#c0392b' : entry.sensitivity === 'uncertain' ? '#d9a52f' : 'inherit' } }, '•'),
+                              h('span', { style: { flex: 1, minWidth: 0 } }, entry.title || '（无标题）'),
+                              entry.tags ? h('span', { style: { opacity: 0.5, fontSize: 11 } }, entry.tags) : null,
+                            ),
+                          )
+                        : [h('div', { key: 'none', style: muted }, needle ? '没有匹配的条目' : '这个库没有条目')]),
+                    )
+                  : null,
+              ),
+            )
+          : [h('div', { key: 'none', style: muted }, '文件里没有库')]),
+      )
+      function note() {
+        if (!preview) return '加载预览…'
+        return `共 ${preview.libraries.length} 个库、${preview.total} 条知识${needle ? `，匹配 ${shown} 条` : ''}${preview.exportedAt ? ` · 导出时间 ${String(preview.exportedAt).slice(0, 19)}` : ''}`
+      }
+      if (!onClose) return body
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 }, onClick: onClose },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 620, maxWidth: '94vw', maxHeight: '84vh', overflow: 'auto', border: hair, display: 'flex', flexDirection: 'column', gap: 10 }, onClick: (e) => e.stopPropagation() },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, '备份内容预览'),
+          body,
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h('button', { style: btn, onClick: onClose }, '关闭')),
+        ),
+      )
+    }
+
     function ImportDialog({ filename, dataBase64, archive, onClose, onDone }) {
+      const [preview, setPreview] = useState(null)
+      const [previewError, setPreviewError] = useState('')
+      const [showPreview, setShowPreview] = useState(true)
+      useEffect(() => {
+        let alive = true
+        post('archive-preview', { dataBase64, archive })
+          .then((res) => {
+            if (!alive) return
+            if (res?.ok) setPreview(res.preview)
+            else setPreviewError(res?.error || '无法读取文件')
+          })
+          .catch((e) => { if (alive) setPreviewError(String(e?.message || e)) })
+        return () => { alive = false }
+      }, [])
       const MODES = [
         { key: 'replace', label: '替换', hint: '删除本机现有全部内容，再写入导入文件' },
         { key: 'overwrite', label: '覆盖', hint: '多出的内容导入；相同的内容以导入文件为准，不比较时间' },
@@ -1260,6 +1340,12 @@ window.__ModuleLoader__.load({
             : h(
                 'div',
                 { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                h('button', { style: { ...btn, alignSelf: 'flex-start' }, onClick: () => setShowPreview((v) => !v) }, showPreview ? '收起文件预览' : '预览文件内容'),
+                showPreview
+                  ? (previewError
+                      ? h('div', { style: { color: '#c0392b' } }, previewError)
+                      : h(ArchivePreview, { preview: preview }))
+                  : null,
                 h('div', { style: muted }, '先选择处理方式。鼠标悬停可看说明；确认按钮 3 秒后可用。'),
                 ...MODES.map((item) =>
                   h(
@@ -1385,6 +1471,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [pending, setPending] = useState(null)
       const [renaming, setRenaming] = useState(null)
+      const [previewData, setPreviewData] = useState(null)
+      const [previewError, setPreviewError] = useState('')
       const PAGE = 10
       const load = () => fetch(`${API}/backups`).then((r) => r.json()).then((d) => setRows(d.backups || [])).catch(() => {})
       useEffect(() => { load() }, [])
@@ -1392,6 +1480,18 @@ window.__ModuleLoader__.load({
       const view = rows.slice(page * PAGE, page * PAGE + PAGE)
       const toggle = (path) => setSelected((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]))
       const toggleAll = () => setSelected(view.every((r) => selected.includes(r.path)) ? selected.filter((p) => !view.some((r) => r.path === p)) : [...new Set([...selected, ...view.map((r) => r.path)])])
+      const viewBackup = async (backup) => {
+        setPreviewError('')
+        setPreviewData({ loading: true })
+        try {
+          const res = await api(`backup/preview?path=${encodeURIComponent(backup.path)}`)
+          if (res?.ok) setPreviewData(res.preview)
+          else { setPreviewData(null); setPreviewError(res?.error || '无法读取备份') }
+        } catch (error) {
+          setPreviewData(null)
+          setPreviewError(String(error?.message || error))
+        }
+      }
       const removeOne = async (backup) => {
         if (!window.confirm(`删除备份 ${String(backup.path).split(/[\\/]/).pop()}？`)) return
         await post('backup/delete', { path: backup.path })
@@ -1485,6 +1585,7 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'checkbox', checked: selected.includes(backup.path), onChange: () => toggle(backup.path) }),
                 h('span', { style: { flex: 1, minWidth: 160, wordBreak: 'break-all' } }, String(backup.path).split(/[\\/]/).pop()),
                 h('span', null, String(backup.createdAt).slice(0, 19)),
+                h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => viewBackup(backup) }, '查看'),
                 h('a', { href: `${API}/backup/download?path=${encodeURIComponent(backup.path)}`, download: true, style: { ...btn, textDecoration: 'none', color: 'inherit', padding: '2px 8px', fontSize: 12 } }, '下载'),
                 h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, onClick: () => rename(backup) }, '重命名'),
                 h('button', { style: { ...btn, padding: '2px 8px', fontSize: 12 }, disabled: busy === 'restore', onClick: () => restore(backup) }, '回滚'),
@@ -1498,6 +1599,13 @@ window.__ModuleLoader__.load({
         renaming
           ? h(RenameDialog, { initial: renaming.initial, onCancel: () => setRenaming(null), onSave: doRename })
           : null,
+        previewData
+          ? h(ArchivePreview, {
+              preview: previewData.loading ? null : previewData,
+              onClose: () => { setPreviewData(null); setPreviewError('') },
+            })
+          : null,
+        previewError ? h('div', { style: { color: '#c0392b' } }, previewError) : null,
         h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' } },
           h('button', { style: btn, disabled: page <= 0, onClick: () => setPage((p) => Math.max(0, p - 1)) }, '上一页'),
           h('span', { style: muted }, `${page + 1} / ${pages}`),
