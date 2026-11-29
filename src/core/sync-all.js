@@ -45,8 +45,10 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
       }
       store.markConnection(conn.id, { error: '' })
     } catch (error) {
-      store.markConnection(conn.id, { error: String(error?.message ?? error) })
-      results.push({ connection: conn.id, error: String(error?.message ?? error) })
+      let message = String(error?.message ?? error)
+      if (!password) message += '（该连接没有保存的密码，请在「库与连接 → 编辑」重新填写并保存）'
+      store.markConnection(conn.id, { error: message })
+      results.push({ connection: conn.id, error: message })
     } finally {
       try {
         await remote.close?.()

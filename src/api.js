@@ -156,6 +156,7 @@ async function readJson(req) {
 
 export function createApiHandler(getStore, options = {}) {
   return async (req, res) => {
+    const creds = typeof options.getCredentials === 'function' ? options.getCredentials() : options.credentials
     const rejection = requestRejection(req, resolveConnection(options.getConnection))
     if (rejection !== undefined) {
       const error = rejection === 401 ? 'unauthorized' : rejection === 403 ? 'forbidden' : 'unavailable'
@@ -308,6 +309,16 @@ export function createApiHandler(getStore, options = {}) {
         }
         if (path === 'connections') {
           return json(res, 200, { connections: store.listConnections() })
+        }
+        if (path === 'credential-status') {
+          const id = q.get('id') || ''
+          let saved = false
+          try {
+            saved = Boolean(await creds?.readRecord?.(`dsh-knowledge-manager/${id}`))
+          } catch {
+            saved = false
+          }
+          return json(res, 200, { available: Boolean(creds?.readRecord), saved })
         }
         if (path === 'backups') {
           return json(res, 200, { backups: store.listBackups(q.get('lib') || undefined) })
@@ -650,18 +661,27 @@ export function createApiHandler(getStore, options = {}) {
           })
           if (previous && previous.id !== conn.id) {
             try {
-              await options.credentials?.deleteRecord?.(`dsh-knowledge-manager/${previous.id}`)
+              await creds?.deleteRecord?.(`dsh-knowledge-manager/${previous.id}`)
             } catch {
               /* ignore */
             }
           }
-          if (body.password && options.credentials?.modifyRecord) {
-            await options.credentials.modifyRecord(`dsh-knowledge-manager/${conn.id}`, async () => ({
-              kind: 'database-login',
-              payload: { password: body.password, host: body.host, user: body.user },
-            }))
+          let passwordSaved = false
+          if (body.password) {
+            if (!creds?.modifyRecord) {
+              return json(res, 200, { ok: false, error: '当前 DSH 版本没有可用的凭据服务，密码没有保存' })
+            }
+            try {
+              await creds.modifyRecord(`dsh-knowledge-manager/${conn.id}`, async () => ({
+                kind: 'database-login',
+                payload: { password: body.password, host: body.host, user: body.user },
+              }))
+              passwordSaved = true
+            } catch (error) {
+              return json(res, 200, { ok: false, error: `密码保存失败：${String(error?.message ?? error)}` })
+            }
           }
-          return json(res, 200, { ok: true, connection: conn })
+          return json(res, 200, { ok: true, connection: conn, passwordSaved })
         }
         if (path === 'connect/attachments') {
           const conn = await store.setConnectionAttachments(body.id, body.enabled !== false)
@@ -672,7 +692,7 @@ export function createApiHandler(getStore, options = {}) {
           if (conn) {
             store.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(body.id)
             try {
-              await options.credentials?.deleteRecord?.(`dsh-knowledge-manager/${conn.id}`)
+              await creds?.deleteRecord?.(`dsh-knowledge-manager/${conn.id}`)
             } catch {
               /* ignore */
             }
@@ -682,7 +702,7 @@ export function createApiHandler(getStore, options = {}) {
         if (path === 'sync') {
           const results = await syncAllLibraries({
             store,
-            credentials: options.credentials,
+            credentials: creds,
             onlyId: body.connectionId,
           })
           return json(res, 200, { results })
@@ -736,7 +756,7 @@ export function createApiHandler(getStore, options = {}) {
   }
 }
 
-export function registerApi(ctx, getStore) {
+export function registerApi(ctx, getStore, getCredentials) {
   const webServer = ctx.get?.('webServer') ?? ctx.webServer
   if (!webServer) return () => {}
 
@@ -758,7 +778,7 @@ export function registerApi(ctx, getStore) {
   }
 
   const handler = createApiHandler(getStore, {
-    credentials: ctx.get?.('credentials'),
+    getCredentials: () => (typeof getCredentials === 'function' ? getCredentials() : ctx.get?.('credentials')),
     // Resolved per request: the connection service may mount after the routes do.
     getConnection: () => (gateCtx ?? ctx).get?.('connection') ?? (gateCtx ?? ctx).connection,
   })

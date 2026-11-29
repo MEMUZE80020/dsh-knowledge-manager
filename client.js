@@ -884,6 +884,14 @@ window.__ModuleLoader__.load({
       })
       const [result, setResult] = useState(null)
       const [advanced, setAdvanced] = useState(false)
+      const [pwdStatus, setPwdStatus] = useState(null)
+      useEffect(() => {
+        if (!initial?.id) return
+        fetch(`${API}/credential-status?id=${encodeURIComponent(initial.id)}`)
+          .then((r) => r.json())
+          .then((data) => setPwdStatus(data))
+          .catch(() => setPwdStatus(null))
+      }, [])
       const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
       // A new connection starts from the global default; an edit already has its own value.
       useEffect(() => {
@@ -895,7 +903,13 @@ window.__ModuleLoader__.load({
       }, [])
       const save = async () => {
         const res = await post('connect/save', { ...form, id: initial?.id || '', port: Number(form.port) || 3306 })
-        setResult(res.ok ? { ok: true, saved: true, databases: [] } : { ok: false, error: res.error || '保存失败' })
+        setResult(res.ok ? { ok: true, saved: true, passwordSaved: Boolean(res.passwordSaved) } : { ok: false, error: res.error || '保存失败' })
+        if (res.ok) {
+          fetch(`${API}/credential-status?id=${encodeURIComponent(initial?.id || res.connection?.id || '')}`)
+            .then((r) => r.json())
+            .then(setPwdStatus)
+            .catch(() => {})
+        }
       }
       const test = async () => {
         setResult({ ok: null })
@@ -931,7 +945,20 @@ window.__ModuleLoader__.load({
               'div',
               { key, style: { display: 'grid', gridTemplateColumns: '90px 1fr', gap: 10, alignItems: 'center' } },
               h('div', null, label),
-              h('input', { value: form[key], onChange: set(key), placeholder, type: key === 'password' ? 'password' : 'text', style: input }),
+              h(
+                'div',
+                null,
+                h('input', { value: form[key], onChange: set(key), placeholder, type: key === 'password' ? 'password' : 'text', style: input }),
+                key === 'password' && pwdStatus
+                  ? h('div', { style: { ...muted, marginTop: 4, color: pwdStatus.saved ? '#2e9a6a' : '#c0392b' } },
+                      pwdStatus.saved
+                        ? '已保存到 DSH 凭据服务'
+                        : pwdStatus.available
+                          ? '还没保存密码：填写后点保存，否则同步会以空密码连接'
+                          : '凭据服务不可用，密码无法保存',
+                    )
+                  : null,
+              ),
             ),
           ),
           h(
@@ -972,7 +999,7 @@ window.__ModuleLoader__.load({
               result.ok === null
                 ? h('div', { style: muted }, '连接中…')
                 : result.saved
-                  ? h('div', null, editing ? '连接已更新。' : '连接已保存，密码存入凭据服务；可回到库列表点「立即同步」。')
+                  ? h('div', null, `${editing ? '连接已更新。' : '连接已保存。'}${result.passwordSaved ? '密码已存入 DSH 凭据服务；' : form.password ? '密码未能保存，请重试；' : '密码未填写（沿用已保存的密码）；'}可回到库列表点「立即同步」。`)
                   : result.ok
                     ? h('div', null, `连接成功，发现 ${result.databases.length} 个库：${result.databases.join('、') || '（无）'}`)
                     : h('div', { style: { color: 'crimson' } }, `失败：${result.error}`),
