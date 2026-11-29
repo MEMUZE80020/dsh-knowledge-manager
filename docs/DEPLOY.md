@@ -33,101 +33,107 @@ services:
 mkdir -p /srv/dsh-kb/conf.d && cd /srv/dsh-kb && docker compose up -d
 ```
 
-## 三、进入容器建账号与授权（插件侧只需填账号密码）
+## 三、进入容器建账号（不用建库）
 
-### 3.1 先找到容器名
+### 3.1 先找到容器名并进入命令行
 
 ```sh
 docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
-```
 
-`docker compose up -d` 起的容器名一般是 `项目目录名-mariadb-1`（比如 `dsh-kb-mariadb-1`），下面的命令用它；用 `docker ps` 看到什么就换成什么。
-
-### 3.2 进入数据库命令行
-
-```sh
-# 方式一：compose（在 docker-compose.yml 所在目录执行，容器名自动匹配）
+# 在 docker-compose.yml 所在目录执行（容器名自动匹配）
 docker compose exec mariadb mariadb -uroot -p
 
-# 方式二：已有容器名
+# 或指定容器名
 docker exec -it dsh-kb-mariadb-1 mariadb -uroot -p
 ```
 
-提示 `Enter password:` 时输入 compose 文件里的 `MARIADB_ROOT_PASSWORD`（输入时不显示字符，正常）。看到 `MariaDB [(none)]>` 就成功了，可以开始敲 SQL；`\q` 或 `exit` 退出。
+提示 `Enter password:` 时输入 compose 里的 `MARIADB_ROOT_PASSWORD`（输入时不显示，正常）。看到 `MariaDB [(none)]>` 就成功；`\q` 或 `exit` 退出。
 
-> MySQL 官方镜像把命令换成 `mysql`：`docker exec -it <容器名> mysql -uroot -p`。MariaDB 11 的 `mariadb` 客户端也兼容 `mysql` 命令。
+> MySQL 官方镜像把命令换成 `mysql`。
 
-### 3.3 建库、建账号、授权（一次性）
+### 3.2 只建账号，库交给插件建
 
 ```sql
-CREATE DATABASE IF NOT EXISTS `dsh_kb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
 CREATE USER IF NOT EXISTS 'dsh_kb'@'%' IDENTIFIED BY '换成你自己的强密码';
 
-GRANT ALL PRIVILEGES ON `dsh_kb`.* TO 'dsh_kb'@'%';
+GRANT ALL PRIVILEGES ON `dshkb\_%`.* TO 'dsh_kb'@'%';
 
 FLUSH PRIVILEGES;
 ```
+
+**不要手动 `CREATE DATABASE`。** 插件会按固定规则自己建库：
+
+```
+dshkb_<账号>_<库名>
+```
+
+例如账号 `dsh_kb` 第一次同步会建 `dshkb_dsh_kb_main`；账号 `1024` 会建 `dshkb_1024_main`。这样同一台服务器上不同账号的同名库不会互相覆盖，插件也只认这个前缀的库，服务器上其它库（包括你之前手动建的）一律忽略。
+
+如果服务端不允许通配授权（少数托管数据库会禁用），把 GRANT 换成：
+
+```sql
+GRANT CREATE ON *.* TO 'dsh_kb'@'%';
+GRANT ALL PRIVILEGES ON `dshkb\_%`.* TO 'dsh_kb'@'%';
+```
+
+或者让管理员先建好 `dshkb_<账号>_main` 再授权给这个账号。
 
 #### 每一处写的到底是什么
 
 | SQL 里的位置 | 含义 | 能不能换成别的 |
 | --- | --- | --- |
-| `dsh_kb`（`CREATE DATABASE` 后面） | **库名**，装数据的数据库 | 能。任意字母/数字/下划线，建议全小写，如 `kb_data`。插件不用填它，连上后会自动列出 |
 | `'dsh_kb'`（`CREATE USER` 前面） | **用户名**，登录用的账号名 | 能。如 `kb_user`、`memuze_kb`；最长 32 字符，建议小写字母+数字+下划线 |
 | `'%'`（`@` 后面） | **允许从哪台机器登录**，不是邮箱也不是密码 | 能。`%` = 任意主机；`'203.0.113.10'` = 只允许这台；`'192.168.1.%'` = 只允许这个网段 |
-| `'换成你自己的强密码'` | **密码** | 必须换成自己的，别照抄这行文字 |
-| ``GRANT ALL PRIVILEGES ON `dsh_kb`.* TO 'dsh_kb'@'%'`` | 把上面那个库的权限授给上面那个账号 | 这两处要跟前面**完全一致**，改了用户名/库名这里也要跟着改 |
+| `'换成你自己的强密码'` | **密码** | 必须换成自己的 |
+| `dshkb\_%`（GRANT 里） | 插件要用的库名前缀 | 不要改；账号名会自动嵌进前缀 |
 
-要点：
-
-- `'用户名'@'主机'` 合起来才是一个账号：`'dsh_kb'@'%'` 和 `'dsh_kb'@'1.2.3.4'` 是两个不同的账号，别只改一半。
-- 用户名和密码与库名是**互相独立**的，随便组合，只要三处 SQL 一致、插件里填对。
-- `@'%'` 表示允许从任意主机登录；只想允许自己电脑，就把 `%` 换成你的公网出口 IP（查法：`curl ifconfig.me`）。
-- `GRANT ALL ON 库名.*` 已包含建表权限；如果还想让插件自动建库，再执行：
-  `GRANT CREATE, GRANT OPTION ON *.* TO '你的用户名'@'%';`
-
-#### 换成别的账号名，写法示例
+#### 换成别的账号名
 
 ```sql
-CREATE DATABASE IF NOT EXISTS `kb_data` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS 'kb_user'@'%' IDENTIFIED BY '你的强密码';
-GRANT ALL PRIVILEGES ON `kb_data`.* TO 'kb_user'@'%';
+GRANT ALL PRIVILEGES ON `dshkb\_%`.* TO 'kb_user'@'%';
 FLUSH PRIVILEGES;
 ```
 
-之后插件里就填：用户名 `kb_user`、密码 `你的强密码`；库名不用填。
+之后插件里用户名填 `kb_user`，插件建出来的库是 `dshkb_kb_user_main`。
 
-#### 检查建好了没
+#### 检查账号建好了没
 
 ```sql
 SELECT user, host FROM mysql.user WHERE user = 'dsh_kb';
 SHOW GRANTS FOR 'dsh_kb'@'%';
 ```
 
-能查到一行、并且 GRANT 里有 ``ON `dsh_kb`.*`` 就对了。
-
-### 3.4 到插件里怎么填
+### 3.3 到插件里怎么填
 
 打开「知识管理 → 库与连接 → 添加连接」：
 
-| 插件里的字段 | 填什么 | 对应 3.3 的哪一处 |
-| --- | --- | --- |
-| 主机 | 服务器 IP 或域名，如 `192.168.1.20`；**别填 localhost**（那是你本机） | — |
-| 端口 | `53306`（你 compose 里的映射端口；容器内部才是 3306） | — |
-| 用户名 | `dsh_kb`（或你换的名字），**不要带 `@'%'`** | `'dsh_kb'` |
-| 密码 | 3.3 里设的密码 | `IDENTIFIED BY` 后面 |
-| TLS | 先关；链路要加密见第四节 | — |
+| 插件里的字段 | 填什么 |
+| --- | --- |
+| 主机 | 服务器 IP 或域名，如 `192.168.1.20`；**别填 localhost**（那是你本机） |
+| 端口 | `53306`（compose 的映射端口；容器内部才是 3306） |
+| 用户名 | `dsh_kb`（或你换的名字），**不要带 `@'%'`** |
+| 密码 | 3.2 里设的密码；保存后密码框下会显示「已保存到 DSH 凭据服务」 |
+| TLS | 先关；链路要加密见第四节 |
 
-填完点「测试连接」：20 秒内会返回结果，成功会列出账号可见的库（如 `dsh_kb`）。保存后回库列表点「立即同步」，插件会在该库里自建 `dsh_kb_knowledge` / `dsh_kb_revisions` / `dsh_kb_tombstones` / `dsh_kb_catalog` / `dsh_kb_meta` / `dsh_kb_attachments` 六张表，**不需要手动 CREATE**。
+点「测试连接」→ 保存 →「立即同步」。插件会自己建 `dshkb_<账号>_main` 和六张 `dsh_kb_*` 表，不需要你建库或建表。
 
-宿主机验证（密码换成你的）：
+### 3.4 清理以前误建的库
 
-```sh
-mariadb -h 127.0.0.1 -P 53306 -u dsh_kb -p -e "SELECT 1"
+如果之前照着旧文档手动建过库（比如 `dsh_kb_1024`），插件已经不再使用它，可以删掉：
+
+```sql
+SHOW DATABASES LIKE 'dsh_kb%';          -- 先看看有哪些
+DROP DATABASE IF EXISTS `dsh_kb_1024`;  -- 换成你要删的库名，确认里面没有别的东西再删
 ```
 
-连不上先看第八节排障。
+只想删插件建的表、保留库本身：
+
+```sql
+DROP TABLE IF EXISTS `dsh_kb_1024`.`dsh_kb_knowledge`, `dsh_kb_1024`.`dsh_kb_revisions`,
+  `dsh_kb_1024`.`dsh_kb_tombstones`, `dsh_kb_1024`.`dsh_kb_catalog`,
+  `dsh_kb_1024`.`dsh_kb_meta`, `dsh_kb_1024`.`dsh_kb_attachments`;
+```
 
 ## 四、加密传输
 
@@ -162,7 +168,9 @@ mariadb -h 127.0.0.1 -P 53306 -u dsh_kb -p -e "SELECT 1"
 |---|---|
 | 连接被拒 | 检查端口、防火墙与 `bind-address`；Docker 部署时确认 3306 已映射 |
 | 看不到库 | 确认账号有对应 database 的权限：`SHOW GRANTS FOR 'dsh_kb'@'%'` |
-| 建库失败 | 账号缺 `CREATE`，按第三节补授权，或让管理员建好后授权 |
+| 建库失败 / 插件没有自动建库 | 账号缺 `CREATE`，按 3.2 授权 ``dshkb\_%``，或让管理员先建好 `dshkb_<账号>_main` 再授权 |
+| 报 `Table '...dsh_kb_knowledge' doesn't exist` | 插件现在同步前会自动建表；如果仍出现，说明这个库里表被手工删过，再同步一次会重建。注意旧版误建的 `dsh_kb_*` 库不再被使用 |
+| 报 `远程库 X 里的数据属于 Y，已跳过` | 有人把库改名或复制了；数据带库名标记，插件拒绝把两个库混在一起 |
 | 同步一直失败 | 侧栏「同步与备份」看待推计数与错误；本地写入不受影响，恢复网络后自动补推 |
 | 同步报 `Access denied ... (using password: NO)` | 连接没有保存密码（“测试连接”用的是表单里的密码，同步用的是凭据服务里存的密码）。打开「库与连接 → 编辑」，密码框下会显示“已保存 / 还没保存”，重新填一次密码点保存，再同步 |
 | 编辑页提示“凭据服务不可用” | 当前 DSH 版本的凭据服务未加载，密码无法保存；升级 DSH 或在插件页重装插件后再试 |

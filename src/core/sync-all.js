@@ -1,4 +1,4 @@
-import { createMysqlRemote } from './remote.js'
+import { createMysqlRemote, remotePrefixFor } from './remote.js'
 import { syncLibrary } from './sync.js'
 
 async function readPassword(credentials, connectionId) {
@@ -28,16 +28,34 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
       tls: conn.tls === 1,
     })
     try {
-      const databases = await remote.listDatabases()
+      // Only databases this plugin created for this account are touched; every
+      // other database on the server (including another account's) is ignored.
+      const prefix = remotePrefixFor(conn.user)
+      let databases = (await remote.listDatabases()).filter((name) => String(name).startsWith(prefix))
+      if (!databases.length) {
+        const fresh = `${prefix}main`
+        if (typeof remote.createDatabase === 'function') {
+          try {
+            await remote.createDatabase(fresh)
+          } catch (error) {
+            throw new Error(
+              `无法创建远程库 ${fresh}：${String(error?.message ?? error)}。请给账号授权 \`${prefix}%\`（见部署手册 3.2），或让管理员预先建好这个库并授权`,
+            )
+          }
+        }
+        databases = [fresh]
+      }
       for (const db of databases) {
-        await store.ensureLibrary(db, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
-        const ids = store.allIds(db)
-        if (ids.length) await store.snapshotRows(db, ids, 'sync')
+        await remote.ensureSchema(db)
+        const library = String(db).slice(prefix.length)
+        await store.ensureLibrary(library, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
+        const ids = store.allIds(library)
+        if (ids.length) await store.snapshotRows(library, ids, 'sync')
         results.push(
           await syncLibrary({
             store,
             remote,
-            library: db,
+            library,
             remoteDb: db,
             pushAttachments: conn.pushAttachments !== 0,
           }),

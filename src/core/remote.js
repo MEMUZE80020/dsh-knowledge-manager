@@ -4,6 +4,24 @@ import { chunkSizeFor, joinChunks, splitIntoChunks } from './chunking.js'
 
 const SYSTEM_DBS = new Set(['mysql', 'information_schema', 'performance_schema', 'sys'])
 
+/** Every database this plugin owns on a shared server starts with this. */
+export const REMOTE_PREFIX = 'dshkb_'
+
+/** The database-name fragment that keeps two accounts on one server apart. */
+export function accountScope(user) {
+  const clean = String(user || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24)
+  return clean || 'user'
+}
+
+/** Databases for this account: dshkb_<account>_<library>. */
+export function remotePrefixFor(user) {
+  return `${REMOTE_PREFIX}${accountScope(user)}_`
+}
+
 function ident(name) {
   if (!/^[a-z0-9_]{1,64}$/i.test(String(name))) throw new Error(`invalid identifier: ${name}`)
   return `\`${name}\``
@@ -76,6 +94,7 @@ export function createMysqlRemote(options) {
 
   async function ensureSchema(db) {
     const conn = await connection()
+    await conn.query(`USE ${ident(db)}`)
     const k = ident(`${prefix}knowledge`)
     const r = ident(`${prefix}revisions`)
     const t = ident(`${prefix}tombstones`)
@@ -122,6 +141,10 @@ export function createMysqlRemote(options) {
       name VARCHAR(64) PRIMARY KEY,
       value TEXT NOT NULL
     )`)
+    // Stamp which library this database holds, so a renamed or copied database
+    // is refused instead of silently mixing two libraries' rows.
+    await conn.query(`INSERT INTO ${m}(name, value) VALUES ('library', ?)
+      ON DUPLICATE KEY UPDATE value = VALUES(value)`, [db])
     await conn.query(`CREATE TABLE IF NOT EXISTS ${ident(`${prefix}attachments`)} (
       id VARCHAR(64) PRIMARY KEY,
       knowledge_id VARCHAR(64) NOT NULL,
@@ -225,6 +248,16 @@ export function createMysqlRemote(options) {
 
   async function pull(db, sinceIso = '') {
     const conn = await connection()
+    let marker = null
+    try {
+      const [meta] = await conn.query(`SELECT value FROM ${ident(db)}.${ident(`${prefix}meta`)} WHERE name = 'library'`)
+      marker = meta && meta[0] ? String(meta[0].value) : null
+    } catch {
+      marker = null
+    }
+    if (marker && marker !== db) {
+      throw new Error(`远程库 ${db} 里的数据属于 ${marker}，已跳过`)
+    }
     await conn.query(`USE ${ident(db)}`)
     const [rows] = sinceIso
       ? await conn.query(`SELECT id, title, body, tags, tier, sensitivity, version, hash, created_at AS createdAt, updated_at AS updatedAt FROM ${ident(`${prefix}knowledge`)} WHERE updated_at > ?`, [new Date(sinceIso)])
