@@ -66,6 +66,10 @@ export class KnowledgeStore {
         if (!columns.includes('states')) {
           this.meta.exec("ALTER TABLE kb_turn ADD COLUMN states TEXT NOT NULL DEFAULT '{}'")
         }
+        const connColumns = this.meta.prepare("PRAGMA table_info('kb_connection')").all().map((c) => c.name)
+        if (!connColumns.includes('push_attachments')) {
+          this.meta.exec('ALTER TABLE kb_connection ADD COLUMN push_attachments INTEGER NOT NULL DEFAULT 1')
+        }
       }
       const exists = this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(MAIN_LIBRARY)
       if (!exists) {
@@ -426,6 +430,71 @@ export class KnowledgeStore {
       .all(knowledgeId)
   }
 
+  /** Files the remote has not received yet, belonging to the given entries. */
+  exportAttachments(library, knowledgeIds = []) {
+    const ids = Array.from(new Set((knowledgeIds || []).filter(Boolean)))
+    if (!ids.length) return []
+    const db = this.#lib(library)
+    const marks = ids.map(() => '?').join(',')
+    const rows = db
+      .prepare(
+        `SELECT id, knowledge_id AS knowledgeId, name, path, bytes, sha256
+         FROM attachments WHERE pushed = 0 AND knowledge_id IN (${marks})`,
+      )
+      .all(...ids)
+    const out = []
+    for (const row of rows) {
+      try {
+        if (!existsSync(row.path)) continue
+        out.push({ ...row, content: readFileSync(row.path), updatedAt: now() })
+      } catch {
+        /* a file that vanished is skipped, not fatal */
+      }
+    }
+    return out
+  }
+
+  markAttachmentsPushed(library, ids = []) {
+    if (!ids.length) return 0
+    const db = this.#lib(library)
+    const marks = ids.map(() => '?').join(',')
+    return db.prepare(`UPDATE attachments SET pushed = 1 WHERE id IN (${marks})`).run(...ids).changes
+  }
+
+  /** Store attachments pulled from the remote and mark them as already sent. */
+  async applyRemoteAttachments(library, list = []) {
+    const dir = attachmentDir(this.root, library)
+    let applied = 0
+    for (const att of list) {
+      const id = String(att?.id || '')
+      if (!id) continue
+      const db = this.#lib(library)
+      if (att.deleted) {
+        db.prepare('DELETE FROM attachments WHERE id = ?').run(id)
+        try {
+          rmSync(join(dir, id), { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+        applied += 1
+        continue
+      }
+      if (!att.content) continue
+      const known = db.prepare('SELECT id FROM knowledge WHERE id = ?').get(att.knowledgeId)
+      if (!known) continue
+      const safeName = String(att.name || `file-${id}`).replace(/[\/:*?"<>|]+/g, '_').slice(0, 120) || `file-${id}`
+      const target = join(dir, id, safeName)
+      mkdirSync(join(dir, id), { recursive: true })
+      writeFileSync(target, att.content)
+      db.prepare(
+        `INSERT OR REPLACE INTO attachments(id, knowledge_id, name, path, bytes, sha256, pushed)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+      ).run(id, att.knowledgeId, att.name || '', target, Number(att.bytes) || 0, att.sha256 || '')
+      applied += 1
+    }
+    return applied
+  }
+
   // ------------------------------------------------------------------ catalog
 
   listCatalog(library) {
@@ -527,31 +596,65 @@ export class KnowledgeStore {
 
   // ------------------------------------------------------------------ connections
 
-  async saveConnection({ host, port = 3306, user, tls = false }) {
+  /**
+   * Insert or update a connection.
+   * - `id` present means editing that row; the derived id follows host/port/user,
+   *   so a changed address moves the row instead of leaving a duplicate behind.
+   * - `pushAttachments` defaults to the global setting for new rows and keeps
+   *   the stored value for an edit that does not say anything about it.
+   */
+  async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments }) {
     if (!host || !user) throw new Error('host and user are required')
-    const id = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
+    const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
+    const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
+    const existing = id ? this.getConnection(id) : null
+    const attachments =
+      pushAttachments === undefined || pushAttachments === null
+        ? existing
+          ? existing.pushAttachments !== 0
+          : fallbackAttachments
+        : pushAttachments !== false
     return this.run(() => {
       this.meta
         .prepare(
-          `INSERT OR REPLACE INTO kb_connection(id, host, port, user, tls, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET host = excluded.host, port = excluded.port, user = excluded.user,
+             tls = excluded.tls, push_attachments = excluded.push_attachments`,
         )
-        .run(id, host, Number(port) || 3306, user, tls ? 1 : 0, created_at())
+        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, existing?.createdAt ?? created_at())
+      if (existing && existing.id !== nextId) {
+        this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(existing.id)
+      }
+      return this.getConnection(nextId)
+    })
+  }
+
+  setConnectionAttachments(id, enabled) {
+    return this.run(() => {
+      this.meta.prepare('UPDATE kb_connection SET push_attachments = ? WHERE id = ?').run(enabled ? 1 : 0, id)
       return this.getConnection(id)
+    })
+  }
+
+  setAllConnectionsAttachments(enabled) {
+    return this.run(() => {
+      this.meta.prepare('UPDATE kb_connection SET push_attachments = ?').run(enabled ? 1 : 0)
+      return this.listConnections()
     })
   }
 
   getConnection(id) {
     return (
       this.meta
-        .prepare('SELECT id, host, port, user, tls, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection WHERE id = ?')
+        .prepare('SELECT id, host, port, user, tls, push_attachments AS pushAttachments, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection WHERE id = ?')
         .get(id) ?? null
     )
   }
 
   listConnections() {
     return this.meta
-      .prepare('SELECT id, host, port, user, tls, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection ORDER BY created_at')
+      .prepare('SELECT id, host, port, user, tls, push_attachments AS pushAttachments, created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError FROM kb_connection ORDER BY created_at')
       .all()
   }
 

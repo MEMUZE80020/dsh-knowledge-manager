@@ -779,9 +779,9 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { key: conn.id, style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-            h('div', { style: { flex: 1, minWidth: 160 } }, h('div', { style: { fontWeight: 600 } }, `${conn.host}:${conn.port} · ${conn.user}`), h('div', { style: muted }, conn.lastError ? `最近错误：${conn.lastError}` : conn.lastSyncAt ? `最近同步 ${String(conn.lastSyncAt).slice(0, 19)}` : '尚未同步')),
+            h('div', { style: { flex: 1, minWidth: 160 } }, h('div', { style: { fontWeight: 600 } }, `${conn.host}:${conn.port} · ${conn.user}`), h('div', { style: muted }, `${conn.lastError ? `最近错误：${conn.lastError}` : conn.lastSyncAt ? `最近同步 ${String(conn.lastSyncAt).slice(0, 19)}` : '尚未同步'} · 附件同步：${conn.pushAttachments !== 0 ? '开' : '关'}`)),
             h('button', { style: btn, onClick: async () => { await post('sync', { connectionId: conn.id }); loadConns() } }, '立即同步'),
-            h('button', { style: btn, onClick: () => onSettings?.(conn) }, '设置'),
+            h('button', { style: btn, onClick: () => onSettings?.(conn) }, '编辑'),
             h('button', { style: btn, onClick: async () => { await post('disconnect', { id: conn.id }); loadConns() } }, '删除'),
           ),
         ),
@@ -797,12 +797,28 @@ window.__ModuleLoader__.load({
     }
 
     function ConnectPage({ onBack, initial }) {
-      const [form, setForm] = useState({ host: initial?.host || '', port: String(initial?.port || '3306'), user: initial?.user || '', password: '', tls: Boolean(initial?.tls) })
+      const editing = Boolean(initial?.id)
+      const [form, setForm] = useState({
+        host: initial?.host || '',
+        port: String(initial?.port || '3306'),
+        user: initial?.user || '',
+        password: '',
+        tls: Boolean(initial?.tls),
+        pushAttachments: initial ? initial.pushAttachments !== 0 : true,
+      })
       const [result, setResult] = useState(null)
       const [advanced, setAdvanced] = useState(false)
       const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value })
+      // A new connection starts from the global default; an edit already has its own value.
+      useEffect(() => {
+        if (initial) return
+        fetch(`${API}/settings`)
+          .then((r) => r.json())
+          .then((d) => setForm((prev) => ({ ...prev, pushAttachments: d?.settings?.pushAttachments !== false })))
+          .catch(() => {})
+      }, [])
       const save = async () => {
-        const res = await post('connect/save', { ...form, port: Number(form.port) || 3306 })
+        const res = await post('connect/save', { ...form, id: initial?.id || '', port: Number(form.port) || 3306 })
         setResult(res.ok ? { ok: true, saved: true, databases: [] } : { ok: false, error: res.error || '保存失败' })
       }
       const test = async () => {
@@ -812,7 +828,11 @@ window.__ModuleLoader__.load({
       }
       return h(
         Section,
-        { title: '添加外部知识库', desc: '只填主机、端口、用户名、密码；库名由插件自动发现', actions: h('button', { style: btn, onClick: onBack }, '← 返回库列表') },
+        {
+          title: editing ? '编辑外部知识库' : '添加外部知识库',
+          desc: editing ? '修改连接参数与附件同步设置；密码留空表示沿用已保存的密码' : '只填主机、端口、用户名、密码；库名由插件自动发现',
+          actions: h('button', { style: btn, onClick: onBack }, '← 返回库列表'),
+        },
         h(
           'div',
           { style: card },
@@ -820,7 +840,7 @@ window.__ModuleLoader__.load({
             ['主机', 'host', 'db.example.com'],
             ['端口', 'port', '3306'],
             ['用户名', 'user', '数据库账号'],
-            ['密码', 'password', '只用于本次连接测试'],
+            ['密码', 'password', editing ? '留空表示不修改' : '只用于本次连接测试'],
           ].map(([label, key, placeholder]) =>
             h(
               'div',
@@ -832,11 +852,22 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', gap: 8, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' } },
-            h('button', { style: btnPrimary, onClick: save }, '保存连接'),
+            h('button', { style: btnPrimary, onClick: save }, editing ? '保存修改' : '保存连接'),
             h('button', { style: btn, onClick: test }, '测试连接'),
             h('button', { style: btn, onClick: () => setAdvanced(!advanced) }, advanced ? '收起高级设置' : '高级设置'),
             h('label', { style: { ...muted, display: 'flex', gap: 6, alignItems: 'center' }, title: '打开后使用加密连接；自签证书会被接受' },
               h('input', { type: 'checkbox', checked: form.tls, onChange: set('tls') }), 'TLS'),
+          ),
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: '110px 1fr', gap: 10, alignItems: 'center', marginTop: 8, paddingTop: 8, borderTop: hair } },
+            h('div', null, '附件同步'),
+            h(
+              'label',
+              { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }, title: '开启后，附件文件本体随条目一起推送到这个云端库；关闭则只同步文本。默认开启。' },
+              h('input', { type: 'checkbox', checked: form.pushAttachments, onChange: set('pushAttachments') }),
+              '附件也推送到云端（默认开）',
+            ),
           ),
           advanced
             ? h(
@@ -856,7 +887,7 @@ window.__ModuleLoader__.load({
               result.ok === null
                 ? h('div', { style: muted }, '连接中…')
                 : result.saved
-                  ? h('div', null, '连接已保存，密码存入凭据服务；可回到库列表点「立即同步」。')
+                  ? h('div', null, editing ? '连接已更新。' : '连接已保存，密码存入凭据服务；可回到库列表点「立即同步」。')
                   : result.ok
                     ? h('div', null, `连接成功，发现 ${result.databases.length} 个库：${result.databases.join('、') || '（无）'}`)
                     : h('div', { style: { color: 'crimson' } }, `失败：${result.error}`),
@@ -867,6 +898,7 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_DEFAULTS = {
       cloudAccess: false,
+      pushAttachments: true,
       syncIntervalSec: 60,
       startupBackup: true,
       backupRetentionDays: 30,
@@ -878,86 +910,179 @@ window.__ModuleLoader__.load({
       injectMaxChars: 600,
     }
 
+    function SettingsGroup({ title, desc, children }) {
+      return h(
+        'div',
+        {
+          style: {
+            position: 'relative',
+            border: hair,
+            borderRadius: 14,
+            padding: '20px 16px 14px',
+            marginTop: 6,
+            background: 'color-mix(in srgb, Canvas 94%, currentColor 6%)',
+          },
+        },
+        h(
+          'div',
+          {
+            style: {
+              position: 'absolute',
+              top: -10,
+              left: 14,
+              padding: '0 8px',
+              background: 'Canvas',
+              borderRadius: 6,
+              fontSize: 12,
+              fontWeight: 600,
+              letterSpacing: 0.4,
+            },
+          },
+          title,
+        ),
+        desc ? h('div', { style: { ...muted, marginBottom: 10 } }, desc) : null,
+        ...children,
+      )
+    }
+
+    function SettingsRow({ label, tip, children }) {
+      return h(
+        'div',
+        { style: { display: 'grid', gridTemplateColumns: '200px 1fr', gap: 12, alignItems: 'center', padding: '5px 0' } },
+        h(
+          'div',
+          {
+            title: tip || '',
+            style: {
+              cursor: tip ? 'help' : 'default',
+              borderBottom: tip ? '1px dotted color-mix(in srgb, currentColor 35%, transparent)' : 'none',
+              width: 'fit-content',
+            },
+          },
+          label,
+        ),
+        h('div', null, children),
+      )
+    }
+
     function SettingsPage() {
       const [form, setForm] = useState(null)
       const [saved, setSaved] = useState(false)
+      const [applyMsg, setApplyMsg] = useState('')
       useEffect(() => {
         fetch(`${API}/settings`).then((r) => r.json()).then((d) => setForm({ ...SETTINGS_DEFAULTS, ...(d.settings || {}) })).catch(() => setForm({ ...SETTINGS_DEFAULTS }))
       }, [])
-      const set = (k, fallback) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value) || e.target.value || fallback })
+      const setField = (k, v) => setForm((prev) => ({ ...prev, [k]: v }))
       const [clearOpen, setClearOpen] = useState(false)
       const [riskOpen, setRiskOpen] = useState(false)
       const [clearMsg, setClearMsg] = useState('')
       const save = async () => {
-        const res = await post('settings', { settings: form })
+        await post('settings', { settings: form })
         setSaved(true)
         setTimeout(() => setSaved(false), 2000)
       }
-      if (!form) return h(Section, { title: '设置' }, h(Empty, { text: '加载中…' }))
-      const tips = {
-        cloudAccess: '默认关闭：敏感知识不进入模型上下文；开启后云端 AI 可读取敏感条目',
-        syncIntervalSec: '后台轮询云端的间隔，最小 30 秒，重启后生效',
-        startupBackup: 'DSH 启动时对每个库做一次备份',
-        backupRetentionDays: '超过天数的备份在下次清理时删除',
-        defaultSensitiveKeywords: '内置敏感词，用于把命中条目标为疑似/敏感',
-        sensitiveKeywords: '额外补充的敏感词，每行一个',
-        attachmentMaxMB: '单个附件允许的最大体积',
-        attachmentMaxTotalMB: '单个库附件总量上限，超出后新附件会被拒绝',
-        injectMaxEntries: '每轮回答最多注入的知识条数',
-        injectMaxChars: '每轮回答最多注入的字数',
+      const applyAttachmentsToAll = async () => {
+        const res = await post('settings', { settings: { pushAttachments: Boolean(form.pushAttachments) }, applyToConnections: Boolean(form.pushAttachments) })
+        setApplyMsg(res?.ok ? `已把「${form.pushAttachments ? '推送' : '不推送'}」应用到 ${(res.connections || []).length} 个连接` : '应用失败')
+        setTimeout(() => setApplyMsg(''), 4000)
       }
-      const rows = [
-        ['syncIntervalSec', '同步间隔（秒，最小 30）', 'number'],
-        ['startupBackup', '启动时备份', 'checkbox'],
-        ['backupRetentionDays', '备份保留天数', 'number'],
-        ['defaultSensitiveKeywords', '默认敏感词（每行一个）', 'textarea'],
-        ['sensitiveKeywords', '自定义敏感词（每行一个）', 'textarea'],
-        ['attachmentMaxMB', '附件单件上限（MB，0 = 不限）', 'number'],
-        ['attachmentMaxTotalMB', '附件单库上限（MB，0 = 不限）', 'number'],
-        ['injectMaxEntries', '注入每轮最多条数', 'number'],
-        ['injectMaxChars', '注入每轮最多字数', 'number'],
-        ['cloudAccess', '允许云端 AI 读取敏感知识（默认关闭）', 'cloud-check'],
-      ]
+      if (!form) return h(Section, { title: '设置' }, h(Empty, { text: '加载中…' }))
+      const field = (key, type) =>
+        type === 'checkbox'
+          ? h('input', { type: 'checkbox', checked: Boolean(form[key]), onChange: (e) => setField(key, e.target.checked) })
+          : type === 'textarea'
+            ? h('textarea', {
+                value: form[key] ?? '',
+                onChange: (e) => setField(key, e.target.value),
+                rows: 3,
+                style: { ...input, width: '100%', minHeight: 64, resize: 'vertical', fontFamily: 'inherit' },
+              })
+            : h('input', {
+                type: type === 'number' ? 'number' : 'text',
+                value: form[key] ?? '',
+                onChange: (e) => setField(key, type === 'number' ? Number(e.target.value) : e.target.value),
+                style: { ...input, width: 240 },
+              })
       return h(
         Section,
         { title: '设置', desc: '全局配置；修改后保存，标注“重启生效”的需重启 DSH', actions: h('button', { style: btnPrimary, onClick: save }, saved ? '已保存' : '保存') },
+
         h(
-          'div',
-          { style: card },
-          ...rows.map(([key, label, type]) =>
+          SettingsGroup,
+          { title: '同步与云端', desc: '外部库（MariaDB / MySQL）的轮询节奏，以及哪些内容会离开本机' },
+          h(SettingsRow, { label: '同步间隔（秒，最小 30）', tip: '后台轮询云端的间隔，最小 30 秒，重启后生效' }, field('syncIntervalSec', 'number')),
+          h(
+            SettingsRow,
+            {
+              label: '默认推送附件',
+              tip: '开启后，附件文件本体随条目一起推送到云端库；关闭则只同步文本。这里改的是新连接的默认值，已有连接可在「库与连接」里逐个改，或点右侧按钮统一应用。',
+            },
             h(
               'div',
-              { key, style: { display: 'grid', gridTemplateColumns: '220px 1fr', gap: 10, alignItems: 'center' } },
-              h('div', { title: tips[key] || '', style: { cursor: 'help', borderBottom: '1px dotted color-mix(in srgb, currentColor 35%, transparent)', width: 'fit-content' } }, label),
-              type === 'checkbox'
-                ? h('input', { type: 'checkbox', checked: Boolean(form[key]), onChange: (e) => setForm({ ...form, [key]: e.target.checked }) })
-                : type === 'cloud-check'
-                  ? h('input', {
-                      type: 'checkbox',
-                      checked: Boolean(form.cloudAccess),
-                      onChange: (e) => {
-                        if (e.target.checked) setRiskOpen(true)
-                        else setForm({ ...form, cloudAccess: false })
-                      },
-                    })
-                : type === 'textarea'
-                  ? h('textarea', { value: form[key] ?? '', onChange: (e) => setForm({ ...form, [key]: e.target.value }), rows: 3, style: { ...input, width: '100%', minHeight: 64, resize: 'vertical', fontFamily: 'inherit' } })
-                  : h('input', {
-                    type: type === 'number' ? 'number' : 'text',
-                    value: form[key] ?? '',
-                    onChange: (e) => setForm({ ...form, [key]: type === 'number' ? Number(e.target.value) : e.target.value }),
-                    style: { ...input, width: 240 },
-                  }),
+              { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
+              h('label', { style: { display: 'flex', gap: 6, alignItems: 'center' } }, field('pushAttachments', 'checkbox'), '同步附件到云端（默认开）'),
+              h('button', { style: btn, onClick: applyAttachmentsToAll }, '应用到所有已有连接'),
+              applyMsg ? h('span', { style: muted }, applyMsg) : null,
             ),
           ),
-          h('div', { style: muted }, '同步间隔需重启生效；备份保留天数在下次备份清理时生效。'),
-          clearMsg ? h('div', { style: muted }, clearMsg) : null,
+          h(
+            SettingsRow,
+            { label: '云端 AI 读取敏感知识', tip: '默认关闭：敏感知识不进入模型上下文；开启后云端 AI 可读取敏感条目' },
+            h(
+              'label',
+              { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              h('input', {
+                type: 'checkbox',
+                checked: Boolean(form.cloudAccess),
+                onChange: (e) => {
+                  if (e.target.checked) setRiskOpen(true)
+                  else setField('cloudAccess', false)
+                },
+              }),
+              '允许云端 AI 读取敏感条目',
+            ),
+          ),
+        ),
+
+        h(
+          SettingsGroup,
+          { title: '备份', desc: 'DSH 启动时与定期清理' },
+          h(SettingsRow, { label: '启动时备份', tip: 'DSH 启动时对每个库做一次备份' }, field('startupBackup', 'checkbox')),
+          h(SettingsRow, { label: '备份保留天数', tip: '超过天数的备份在下次清理时删除' }, field('backupRetentionDays', 'number')),
+        ),
+
+        h(
+          SettingsGroup,
+          { title: '敏感词', desc: '命中后把条目标为疑似 / 敏感，敏感条目不进入云端' },
+          h(SettingsRow, { label: '默认敏感词（每行一个）', tip: '内置敏感词，用于把命中条目标为疑似/敏感' }, field('defaultSensitiveKeywords', 'textarea')),
+          h(SettingsRow, { label: '自定义敏感词（每行一个）', tip: '额外补充的敏感词，每行一个' }, field('sensitiveKeywords', 'textarea')),
+        ),
+
+        h(
+          SettingsGroup,
+          { title: '附件', desc: '附件大小与单库容量；是否上传云端在上面的「同步与云端」里控制' },
+          h(SettingsRow, { label: '附件单件上限（MB，0 = 不限）', tip: '单个附件允许的最大体积' }, field('attachmentMaxMB', 'number')),
+          h(SettingsRow, { label: '附件单库上限（MB，0 = 不限）', tip: '单个库附件总量上限，超出后新附件会被拒绝' }, field('attachmentMaxTotalMB', 'number')),
+        ),
+
+        h(
+          SettingsGroup,
+          { title: '注入', desc: '每轮回答前自动带进上下文的检索结果规模' },
+          h(SettingsRow, { label: '注入每轮最多条数', tip: '每轮回答最多注入的知识条数' }, field('injectMaxEntries', 'number')),
+          h(SettingsRow, { label: '注入每轮最多字数', tip: '每轮回答最多注入的字数' }, field('injectMaxChars', 'number')),
+        ),
+
+        h(
+          SettingsGroup,
+          { title: '危险操作', desc: '不可恢复，请先确认备份' },
           h(
             'div',
-            { style: { marginTop: 10, paddingTop: 10, borderTop: hair, display: 'flex', justifyContent: 'flex-end' } },
+            { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, alignItems: 'center' } },
+            clearMsg ? h('div', { style: muted }, clearMsg) : null,
             h('button', { style: { ...btn, background: '#c0392b', borderColor: '#c0392b', color: '#fff' }, onClick: () => setClearOpen(true) }, '清除全部数据'),
           ),
         ),
+
         h(ConfirmDialog, {
           open: riskOpen,
           title: '允许云端 AI 读取敏感知识？',
@@ -967,7 +1092,7 @@ window.__ModuleLoader__.load({
           onClose: () => setRiskOpen(false),
           onConfirm: () => {
             setRiskOpen(false)
-            setForm({ ...form, cloudAccess: true })
+            setField('cloudAccess', true)
           },
         }),
         h(ConfirmDialog, {
@@ -999,10 +1124,11 @@ window.__ModuleLoader__.load({
           const results = res?.results ?? []
           const errors = results.filter((r) => r.error)
           const pushed = results.reduce((n, r) => n + Number(r.pushed || 0), 0)
-          const pulled = results.reduce((n, r) => n + Number(r.pulled || 0), 0)
+          const pulled = results.reduce((n, r) => n + Number(r.applied || 0), 0)
+          const files = results.reduce((n, r) => n + Number(r.attachmentsPushed || 0) + Number(r.attachmentsApplied || 0), 0)
           if (errors.length) setMsg({ kind: 'error', text: `同步失败：${errors.map((e) => e.error).join('；')}` })
-          else if (!pushed && !pulled) setMsg({ kind: 'ok', text: '云端与本地一致，无需同步' })
-          else setMsg({ kind: 'ok', text: `同步完成：推送 ${pushed} 条，拉取 ${pulled} 条` })
+          else if (!pushed && !pulled && !files) setMsg({ kind: 'ok', text: '云端与本地一致，无需同步' })
+          else setMsg({ kind: 'ok', text: `同步完成：推送 ${pushed} 条、附件 ${files} 个，拉取 ${pulled} 条` })
           reload()
         } catch (err) {
           setMsg({ kind: 'error', text: `同步失败：${err?.message || err}` })
@@ -1188,7 +1314,7 @@ window.__ModuleLoader__.load({
       }, [])
       return h(
         Section,
-        { title: '教学文档', desc: '部署步骤 + 接入步骤 + 排障' },
+        { title: '教学文档', desc: '部署步骤 + 附件 / 同步设置 + 排障' },
         h('div', { style: { display: 'flex', gap: 8 } }, h('a', { href: `${API}/deploy`, download: '部署手册.md', style: { ...btn, textDecoration: 'none', display: 'inline-block' } }, '下载部署手册')),
         h('div', { style: { ...card, overflow: 'auto' } }, text ? h(MarkdownView, { text }) : h('div', { style: muted }, '加载中…')),
       )

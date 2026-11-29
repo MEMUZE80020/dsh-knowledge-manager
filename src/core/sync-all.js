@@ -33,7 +33,15 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
         await store.ensureLibrary(db, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
         const ids = store.allIds(db)
         if (ids.length) await store.snapshotRows(db, ids, 'sync')
-        results.push(await syncLibrary({ store, remote, library: db, remoteDb: db }))
+        results.push(
+          await syncLibrary({
+            store,
+            remote,
+            library: db,
+            remoteDb: db,
+            pushAttachments: conn.pushAttachments !== 0,
+          }),
+        )
       }
       store.markConnection(conn.id, { error: '' })
     } catch (error) {

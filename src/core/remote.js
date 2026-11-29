@@ -117,6 +117,17 @@ export function createMysqlRemote(options) {
       name VARCHAR(64) PRIMARY KEY,
       value TEXT NOT NULL
     )`)
+    await conn.query(`CREATE TABLE IF NOT EXISTS ${ident(`${prefix}attachments`)} (
+      id VARCHAR(64) PRIMARY KEY,
+      knowledge_id VARCHAR(64) NOT NULL,
+      name VARCHAR(255) NOT NULL DEFAULT '',
+      bytes INT NOT NULL DEFAULT 0,
+      sha256 VARCHAR(64) NOT NULL DEFAULT '',
+      content LONGBLOB NULL,
+      updated_at DATETIME(3) NOT NULL,
+      deleted TINYINT NOT NULL DEFAULT 0,
+      INDEX updated_at (updated_at)
+    )`)
   }
 
   async function pull(db, sinceIso = '') {
@@ -128,6 +139,26 @@ export function createMysqlRemote(options) {
     const [stones] = sinceIso
       ? await conn.query(`SELECT id, deleted_at AS deletedAt FROM ${ident(`${prefix}tombstones`)} WHERE deleted_at > ?`, [new Date(sinceIso)])
       : await conn.query(`SELECT id, deleted_at AS deletedAt FROM ${ident(`${prefix}tombstones`)}`)
+    let attachments = []
+    try {
+      const [files] = sinceIso
+        ? await conn.query(
+            `SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, content, updated_at AS updatedAt, deleted
+             FROM ${ident(`${prefix}attachments`)} WHERE updated_at > ?`,
+            [new Date(sinceIso)],
+          )
+        : await conn.query(
+            `SELECT id, knowledge_id AS knowledgeId, name, bytes, sha256, content, updated_at AS updatedAt, deleted
+             FROM ${ident(`${prefix}attachments`)}`,
+          )
+      attachments = files.map((row) => ({
+        ...row,
+        updatedAt: new Date(row.updatedAt).toISOString(),
+        deleted: Number(row.deleted) === 1,
+      }))
+    } catch {
+      /* a remote created before attachments existed simply has none */
+    }
     return {
       knowledge: rows.map((row) => ({
         ...row,
@@ -135,6 +166,7 @@ export function createMysqlRemote(options) {
         updatedAt: new Date(row.updatedAt).toISOString(),
       })),
       tombstones: stones.map((row) => ({ id: row.id, deletedAt: new Date(row.deletedAt).toISOString() })),
+      attachments,
     }
   }
 
@@ -172,7 +204,19 @@ export function createMysqlRemote(options) {
       )
       await conn.query(`UPDATE ${ident(`${prefix}knowledge`)} SET deleted = 1 WHERE id = ?`, [stone.id])
     }
-    return pushed
+    let filesPushed = 0
+    for (const file of changes.attachments ?? []) {
+      const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(file.content ?? '')
+      await conn.query(
+        `INSERT INTO ${ident(`${prefix}attachments`)}(id, knowledge_id, name, bytes, sha256, content, updated_at, deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+         ON DUPLICATE KEY UPDATE knowledge_id = VALUES(knowledge_id), name = VALUES(name), bytes = VALUES(bytes),
+           sha256 = VALUES(sha256), content = VALUES(content), updated_at = VALUES(updated_at), deleted = 0`,
+        [file.id, file.knowledgeId, file.name || '', Number(file.bytes) || content.length, file.sha256 || '', content, new Date(file.updatedAt || Date.now())],
+      )
+      filesPushed += 1
+    }
+    return { pushed, attachments: filesPushed }
   }
 
   return { listDatabases, createDatabase, ensureSchema, pull, push, close }

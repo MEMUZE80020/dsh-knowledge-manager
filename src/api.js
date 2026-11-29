@@ -376,6 +376,7 @@ export function createApiHandler(getStore, options = {}) {
             startupBackup: true,
             backupRetentionDays: 30,
             cloudAccess: false,
+            pushAttachments: true,
             defaultSensitiveKeywords: ['密码','口令','token','密钥','身份证','手机号','合同','营收','客户名单'].join(String.fromCharCode(10)),
             attachmentMaxMB: 20,
             attachmentMaxTotalMB: 1024,
@@ -384,7 +385,9 @@ export function createApiHandler(getStore, options = {}) {
           }
           if (req.method === 'POST') {
             const body = await readJson(req)
-            return json(res, 200, { ok: true, settings: { ...defaults, ...store.setSettings(body.settings || {}) } })
+            const saved = store.setSettings(body.settings || {})
+            if (body.applyToConnections !== undefined) await store.setAllConnectionsAttachments(body.applyToConnections !== false)
+            return json(res, 200, { ok: true, settings: { ...defaults, ...saved }, connections: store.listConnections() })
           }
           return json(res, 200, { settings: { ...defaults, ...store.listSettings() } })
         }
@@ -532,13 +535,16 @@ export function createApiHandler(getStore, options = {}) {
             startupBackup: true,
             backupRetentionDays: 30,
             cloudAccess: false,
+            pushAttachments: true,
             defaultSensitiveKeywords: ['密码','口令','token','密钥','身份证','手机号','合同','营收','客户名单'].join(String.fromCharCode(10)),
             attachmentMaxMB: 20,
             attachmentMaxTotalMB: 1024,
             injectMaxEntries: 3,
             injectMaxChars: 600,
           }
-          return json(res, 200, { ok: true, settings: { ...defaults, ...store.setSettings(body.settings || {}) } })
+          const saved = store.setSettings(body.settings || {})
+          if (body.applyToConnections !== undefined) await store.setAllConnectionsAttachments(body.applyToConnections !== false)
+          return json(res, 200, { ok: true, settings: { ...defaults, ...saved }, connections: store.listConnections() })
         }
         if (path === 'delete') {
           const ids = body.ids ?? []
@@ -571,18 +577,32 @@ export function createApiHandler(getStore, options = {}) {
           }
         }
         if (path === 'connect/save') {
+          const previous = body.id ? store.getConnection(body.id) : null
           const conn = await store.saveConnection({
+            id: body.id || '',
             host: body.host,
             port: body.port,
             user: body.user,
             tls: body.tls,
+            pushAttachments: body.pushAttachments,
           })
+          if (previous && previous.id !== conn.id) {
+            try {
+              await options.credentials?.deleteRecord?.(`dsh-knowledge-manager/${previous.id}`)
+            } catch {
+              /* ignore */
+            }
+          }
           if (body.password && options.credentials?.modifyRecord) {
             await options.credentials.modifyRecord(`dsh-knowledge-manager/${conn.id}`, async () => ({
               kind: 'database-login',
               payload: { password: body.password, host: body.host, user: body.user },
             }))
           }
+          return json(res, 200, { ok: true, connection: conn })
+        }
+        if (path === 'connect/attachments') {
+          const conn = await store.setConnectionAttachments(body.id, body.enabled !== false)
           return json(res, 200, { ok: true, connection: conn })
         }
         if (path === 'disconnect') {
