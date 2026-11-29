@@ -62,22 +62,68 @@ docker exec -it dsh-kb-mariadb-1 mariadb -uroot -p
 ```sql
 CREATE DATABASE IF NOT EXISTS `dsh_kb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
-CREATE USER IF NOT EXISTS 'dsh_kb'@'%' IDENTIFIED BY '换一个强密码';
+CREATE USER IF NOT EXISTS 'dsh_kb'@'%' IDENTIFIED BY '换成你自己的强密码';
 
 GRANT ALL PRIVILEGES ON `dsh_kb`.* TO 'dsh_kb'@'%';
 
 FLUSH PRIVILEGES;
 ```
 
-- `@'%'` 表示允许从任意主机登录；只想允许自己电脑，就把 `%` 换成你的公网出口 IP。
-- 插件首次同步会用到 `CREATE TABLE`，`GRANT ALL ON dsh_kb.*` 已经包含；如果还想让插件自动建库，再执行：
-  `GRANT CREATE, GRANT OPTION ON *.* TO 'dsh_kb'@'%';`
-- 插件自己会建 `dsh_kb_knowledge` / `dsh_kb_revisions` / `dsh_kb_tombstones` / `dsh_kb_catalog` / `dsh_kb_meta` / `dsh_kb_attachments` 六张表，**不需要手动 CREATE**。
+#### 每一处写的到底是什么
 
-### 3.4 确认账号能连上
+| SQL 里的位置 | 含义 | 能不能换成别的 |
+| --- | --- | --- |
+| `dsh_kb`（`CREATE DATABASE` 后面） | **库名**，装数据的数据库 | 能。任意字母/数字/下划线，建议全小写，如 `kb_data`。插件不用填它，连上后会自动列出 |
+| `'dsh_kb'`（`CREATE USER` 前面） | **用户名**，登录用的账号名 | 能。如 `kb_user`、`memuze_kb`；最长 32 字符，建议小写字母+数字+下划线 |
+| `'%'`（`@` 后面） | **允许从哪台机器登录**，不是邮箱也不是密码 | 能。`%` = 任意主机；`'203.0.113.10'` = 只允许这台；`'192.168.1.%'` = 只允许这个网段 |
+| `'换成你自己的强密码'` | **密码** | 必须换成自己的，别照抄这行文字 |
+| ``GRANT ALL PRIVILEGES ON `dsh_kb`.* TO 'dsh_kb'@'%'`` | 把上面那个库的权限授给上面那个账号 | 这两处要跟前面**完全一致**，改了用户名/库名这里也要跟着改 |
+
+要点：
+
+- `'用户名'@'主机'` 合起来才是一个账号：`'dsh_kb'@'%'` 和 `'dsh_kb'@'1.2.3.4'` 是两个不同的账号，别只改一半。
+- 用户名和密码与库名是**互相独立**的，随便组合，只要三处 SQL 一致、插件里填对。
+- `@'%'` 表示允许从任意主机登录；只想允许自己电脑，就把 `%` 换成你的公网出口 IP（查法：`curl ifconfig.me`）。
+- `GRANT ALL ON 库名.*` 已包含建表权限；如果还想让插件自动建库，再执行：
+  `GRANT CREATE, GRANT OPTION ON *.* TO '你的用户名'@'%';`
+
+#### 换成别的账号名，写法示例
+
+```sql
+CREATE DATABASE IF NOT EXISTS `kb_data` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'kb_user'@'%' IDENTIFIED BY '你的强密码';
+GRANT ALL PRIVILEGES ON `kb_data`.* TO 'kb_user'@'%';
+FLUSH PRIVILEGES;
+```
+
+之后插件里就填：用户名 `kb_user`、密码 `你的强密码`；库名不用填。
+
+#### 检查建好了没
+
+```sql
+SELECT user, host FROM mysql.user WHERE user = 'dsh_kb';
+SHOW GRANTS FOR 'dsh_kb'@'%';
+```
+
+能查到一行、并且 GRANT 里有 ``ON `dsh_kb`.*`` 就对了。
+
+### 3.4 到插件里怎么填
+
+打开「知识管理 → 库与连接 → 添加连接」：
+
+| 插件里的字段 | 填什么 | 对应 3.3 的哪一处 |
+| --- | --- | --- |
+| 主机 | 服务器 IP 或域名，如 `192.168.1.20`；**别填 localhost**（那是你本机） | — |
+| 端口 | `53306`（你 compose 里的映射端口；容器内部才是 3306） | — |
+| 用户名 | `dsh_kb`（或你换的名字），**不要带 `@'%'`** | `'dsh_kb'` |
+| 密码 | 3.3 里设的密码 | `IDENTIFIED BY` 后面 |
+| TLS | 先关；链路要加密见第四节 | — |
+
+填完点「测试连接」：20 秒内会返回结果，成功会列出账号可见的库（如 `dsh_kb`）。保存后回库列表点「立即同步」，插件会在该库里自建 `dsh_kb_knowledge` / `dsh_kb_revisions` / `dsh_kb_tombstones` / `dsh_kb_catalog` / `dsh_kb_meta` / `dsh_kb_attachments` 六张表，**不需要手动 CREATE**。
+
+宿主机验证（密码换成你的）：
 
 ```sh
-# 在宿主机上（不是容器里）验证，密码换成刚设的
 mariadb -h 127.0.0.1 -P 53306 -u dsh_kb -p -e "SELECT 1"
 ```
 
