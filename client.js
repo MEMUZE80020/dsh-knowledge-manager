@@ -1243,7 +1243,9 @@ window.__ModuleLoader__.load({
                   ? h('div', { style: { marginLeft: 18, display: 'flex', flexDirection: 'column', gap: 2 } },
                       ...(lib.entries.length
                         ? lib.entries.slice(0, 500).map((entry) => {
-                            const opened = openEntries[entry.id] ?? Boolean(needle)
+                            // While searching, every matching entry is expanded regardless of
+                            // any earlier manual collapse, so a hit inside the body is visible.
+                            const opened = needle ? true : openEntries[entry.id] === true
                             return h('div', { key: entry.id, style: { borderTop: hair, paddingTop: 3 } },
                               h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline', cursor: 'pointer', flexWrap: 'wrap' }, onClick: () => setOpenEntries((prev) => ({ ...prev, [entry.id]: !opened })) },
                                 h('span', { style: { width: 12 } }, opened ? '▾' : '▸'),
