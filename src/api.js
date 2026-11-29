@@ -1,9 +1,8 @@
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
 import { createMysqlRemote } from './core/remote.js'
 import { syncAllLibraries } from './core/sync-all.js'
 
@@ -726,15 +725,6 @@ export function createApiHandler(getStore, options = {}) {
             onlyId: body.connectionId,
           })
           return json(res, 200, { results })
-        }
-        if (path === 'debug-log') {
-          try {
-            appendFileSync(`${homedir()}/.dsh/knowledge/turntail-probe.jsonl`, `${JSON.stringify(body)}
-`)
-          } catch {
-            /* ignore */
-          }
-          return json(res, 200, { ok: true })
         }
         if (path === 'session-knowledge') {
           const sessionId = q.get('sessionId') || ''

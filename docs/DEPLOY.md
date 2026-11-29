@@ -131,10 +131,17 @@ SHOW GRANTS FOR 'dsh_kb'@'%';
 ```json
 {
   "version": 1,
-  "connections": { "your-host:3306:your-user": { "password": "..." } },
+  "connections": {
+    "your-host:3306:your-user": {
+      "host": "your-host", "port": 3306, "user": "your-user",
+      "tls": false, "pushAttachments": true, "password": "..."
+    }
+  },
   "settings": { "pushAttachments": true, "syncIntervalSec": 60 }
 }
 ```
+
+连接本身（主机、端口、用户名、TLS、附件开关、密码、最近同步状态）也在这个文件里，知识库里不再有连接表数据。
 
 - 权限：POSIX 系统上写成 `0600`；Windows 上走用户目录的默认权限。
 - 升级后**第一次启动**会把旧版本留在 `kb_setting`、`kb_connection.password` 里的内容复制过来，并清空旧副本；文件里记了迁移标记，之后每次启动不再扫描。

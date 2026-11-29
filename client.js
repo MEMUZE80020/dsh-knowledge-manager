@@ -643,7 +643,6 @@ window.__ModuleLoader__.load({
             style: btnPrimary,
             onClick: () => {
               try {
-                fetch(`${API}/debug-log`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'jump-click', hasOnJump: Boolean(onJump), at: new Date().toISOString() }) }).catch(() => {})
               } catch {
                 /* ignore */
               }
@@ -793,7 +792,6 @@ window.__ModuleLoader__.load({
             style: btnPrimary,
             onClick: () => {
               try {
-                fetch(`${API}/debug-log`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'jump-click', hasOnJump: Boolean(onJump), at: new Date().toISOString() }) }).catch(() => {})
               } catch {
                 /* ignore */
               }
@@ -1486,7 +1484,6 @@ window.__ModuleLoader__.load({
         } catch {
           /* ignore */
         }
-        fetch(`${API}/debug-log`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(info) }).catch(() => {})
       } catch {
         /* ignore */
       }
@@ -1671,18 +1668,6 @@ window.__ModuleLoader__.load({
       const [ids, setIds] = useState({ created: [], updated: [], cited: [], states: {} })
       useEffect(() => {
         try {
-          fetch(`${API}/debug-log`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              kind: 'turnv2',
-              sessionId,
-              start: String(turn?.start),
-              end: String(turn?.end),
-              keys: Object.keys(turn || {}),
-              sample: JSON.stringify(turn || {}).slice(0, 1200),
-            }),
-          }).catch(() => {})
         } catch {
           /* ignore */
         }

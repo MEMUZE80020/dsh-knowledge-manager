@@ -81,6 +81,7 @@ export class KnowledgeStore {
       }
       this.#loadSettings()
       this.#migrateLegacySettings()
+      this.#migrateConnectionConfig()
       const exists = this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(MAIN_LIBRARY)
       if (!exists) {
         this.meta
@@ -146,6 +147,36 @@ export class KnowledgeStore {
       ...(this.settings.migration || {}),
       legacySettingsDone: true,
       at: new Date().toISOString(),
+    }
+    this.#persistSettings()
+  }
+
+  /** Move kb_connection rows (address + status) into the settings file, once. */
+  #migrateConnectionConfig() {
+    if (this.settings.migration?.connectionsInFile) return
+    try {
+      const rows = this.meta.prepare('SELECT * FROM kb_connection').all()
+      for (const row of rows) {
+        const entry = { ...(this.settings.connections[row.id] || {}) }
+        entry.host = entry.host ?? row.host
+        entry.port = entry.port ?? (Number(row.port) || 3306)
+        entry.user = entry.user ?? row.user
+        entry.tls = entry.tls ?? Boolean(row.tls)
+        entry.pushAttachments = entry.pushAttachments ?? row.push_attachments !== 0
+        entry.createdAt = entry.createdAt ?? row.created_at
+        entry.lastSyncAt = entry.lastSyncAt ?? row.last_sync_at
+        entry.lastError = entry.lastError ?? row.last_error
+        if (!entry.password && row.password) entry.password = row.password
+        this.settings.connections[row.id] = entry
+      }
+      if (rows.length) this.meta.exec('DELETE FROM kb_connection')
+    } catch {
+      /* no legacy table */
+    }
+    this.settings.migration = {
+      ...(this.settings.migration || {}),
+      connectionsInFile: true,
+      connectionsAt: new Date().toISOString(),
     }
     this.#persistSettings()
   }
@@ -689,46 +720,53 @@ export class KnowledgeStore {
 
   // ------------------------------------------------------------------ connections
 
+  #connectionView(id) {
+    const entry = this.settings.connections[id] || {}
+    return {
+      id,
+      host: entry.host ?? '',
+      port: Number(entry.port) || 3306,
+      user: entry.user ?? '',
+      tls: entry.tls ? 1 : 0,
+      pushAttachments: entry.pushAttachments === false ? 0 : 1,
+      hasPassword: Boolean(entry.password),
+      createdAt: entry.createdAt ?? '',
+      lastSyncAt: entry.lastSyncAt ?? '',
+      lastError: entry.lastError ?? '',
+    }
+  }
+
   /**
-   * Insert or update a connection.
-   * - `id` present means editing that row; the derived id follows host/port/user,
-   *   so a changed address moves the row instead of leaving a duplicate behind.
-   * - `pushAttachments` defaults to the global setting for new rows and keeps
-   *   the stored value for an edit that does not say anything about it.
+   * Create or update a connection. Everything (address, TLS, attachment
+   * switch and password) is written to ~/.dsh/dsh-knowledge-manager.json;
+   * a changed address moves the entry instead of leaving a duplicate.
    */
   async saveConnection({ id = '', host, port = 3306, user, tls = false, pushAttachments, password }) {
     if (!host || !user) throw new Error('host and user are required')
     const nextId = `${host}:${port}:${user}`.replace(/[^a-zA-Z0-9:._-]/g, '_')
-    const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
-    const existing = id ? this.getConnection(id) : null
-    const nextPassword =
-      password === undefined || password === null
-        ? String(this.settings.connections[id]?.password ?? '')
-        : String(password)
-    const attachments =
-      pushAttachments === undefined || pushAttachments === null
-        ? existing
-          ? existing.pushAttachments !== 0
-          : fallbackAttachments
-        : pushAttachments !== false
     return this.run(() => {
-      this.meta
-        .prepare(
-          `INSERT INTO kb_connection(id, host, port, user, tls, push_attachments, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET host = excluded.host, port = excluded.port, user = excluded.user,
-             tls = excluded.tls, push_attachments = excluded.push_attachments`,
-        )
-        .run(nextId, host, Number(port) || 3306, user, tls ? 1 : 0, attachments ? 1 : 0, existing?.createdAt ?? created_at())
-      if (existing && existing.id !== nextId) {
-        this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(existing.id)
-        delete this.settings.connections[existing.id]
+      const previous = id ? this.settings.connections[id] : undefined
+      const visible = id ? this.getConnection(id) : null
+      const fallbackAttachments = this.getSetting('pushAttachments', true) !== false
+      const attachments =
+        pushAttachments === undefined || pushAttachments === null
+          ? visible
+            ? visible.pushAttachments !== 0
+            : fallbackAttachments
+          : pushAttachments !== false
+      const entry = {
+        ...(this.settings.connections[nextId] || {}),
+        host,
+        port: Number(port) || 3306,
+        user,
+        tls: Boolean(tls),
+        pushAttachments: attachments,
+        createdAt: previous?.createdAt ?? this.settings.connections[nextId]?.createdAt ?? created_at(),
       }
-      if (nextPassword) {
-        this.settings.connections[nextId] = { ...(this.settings.connections[nextId] || {}), password: nextPassword }
-      } else if (!this.settings.connections[nextId]) {
-        this.settings.connections[nextId] = {}
-      }
+      if (password !== undefined && password !== null) entry.password = String(password)
+      else if (previous?.password) entry.password = previous.password
+      this.settings.connections[nextId] = entry
+      if (id && id !== nextId) delete this.settings.connections[id]
       this.#persistSettings()
       return this.getConnection(nextId)
     })
@@ -736,40 +774,31 @@ export class KnowledgeStore {
 
   setConnectionAttachments(id, enabled) {
     return this.run(() => {
-      this.meta.prepare('UPDATE kb_connection SET push_attachments = ? WHERE id = ?').run(enabled ? 1 : 0, id)
+      const entry = this.settings.connections[id]
+      if (entry) {
+        entry.pushAttachments = enabled !== false
+        this.#persistSettings()
+      }
       return this.getConnection(id)
     })
   }
 
   setAllConnectionsAttachments(enabled) {
     return this.run(() => {
-      this.meta.prepare('UPDATE kb_connection SET push_attachments = ?').run(enabled ? 1 : 0)
+      for (const entry of Object.values(this.settings.connections)) entry.pushAttachments = enabled !== false
+      this.#persistSettings()
       return this.listConnections()
     })
   }
 
   getConnection(id) {
-    const row =
-      this.meta
-        .prepare(
-          `SELECT id, host, port, user, tls, push_attachments AS pushAttachments,
-                  created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
-           FROM kb_connection WHERE id = ?`,
-        )
-        .get(id) ?? null
-    if (!row) return null
-    return { ...row, hasPassword: Boolean(this.connectionPassword(id)) }
+    return this.settings.connections[id] ? this.#connectionView(id) : null
   }
 
   listConnections() {
-    return this.meta
-      .prepare(
-        `SELECT id, host, port, user, tls, push_attachments AS pushAttachments,
-                created_at AS createdAt, last_sync_at AS lastSyncAt, last_error AS lastError
-         FROM kb_connection ORDER BY created_at`,
-      )
-      .all()
-      .map((row) => ({ ...row, hasPassword: Boolean(this.connectionPassword(row.id)) }))
+    return Object.keys(this.settings.connections)
+      .map((id) => this.#connectionView(id))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
   }
 
   /** The password never leaves this method; callers must not ship it to the UI. */
@@ -779,11 +808,8 @@ export class KnowledgeStore {
 
   removeConnection(id) {
     return this.run(() => {
-      this.meta.prepare('DELETE FROM kb_connection WHERE id = ?').run(id)
-      if (this.settings.connections[id]) {
-        delete this.settings.connections[id]
-        this.#persistSettings()
-      }
+      delete this.settings.connections[id]
+      this.#persistSettings()
       return { ok: true }
     })
   }
@@ -867,7 +893,11 @@ export class KnowledgeStore {
   }
 
   markConnection(id, { at = created_at(), error = '' } = {}) {
-    this.meta.prepare('UPDATE kb_connection SET last_sync_at = ?, last_error = ? WHERE id = ?').run(at, error, id)
+    const entry = this.settings.connections[id]
+    if (!entry) return
+    entry.lastSyncAt = at
+    entry.lastError = error
+    this.#persistSettings()
   }
 
   allIds(library) {
