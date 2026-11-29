@@ -18,6 +18,8 @@
     "locale/*.json",
     "docs",
     "icon.svg",
+    "assets",
+    "screenshots.json",
     "LICENSE"
   ],
   "dsh": {
