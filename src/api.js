@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createMysqlRemote } from './core/remote.js'
+import { createMysqlRemote, remotePrefixFor } from './core/remote.js'
+import { MAIN_LIBRARY } from './core/paths.js'
 import { syncAllLibraries } from './core/sync-all.js'
 
 const VERSION = readOwnVersion()
@@ -359,6 +360,38 @@ export function createApiHandler(getStore, options = {}) {
           const lib = q.get('lib') || ''
           if (!lib) return json(res, 400, { error: 'lib is required' })
           return json(res, 200, { library: lib, settings: { syncSensitive: false, ...store.listLibrarySettings(lib) } })
+        }
+        if (path === 'cloud-libraries') {
+          const connectionId = q.get('connectionId') || ''
+          const conn = store.getConnection(connectionId)
+          if (!conn) return json(res, 404, { error: 'connection not found' })
+          const remote = createMysqlRemote({
+            host: conn.host,
+            port: conn.port,
+            user: conn.user,
+            password: store.connectionPassword(conn.id),
+            tls: conn.tls === 1,
+          })
+          try {
+            const prefix = remotePrefixFor(conn.user)
+            const names = (await remote.listDatabases()).filter((name) => String(name).startsWith(prefix))
+            const libraries = names
+              .map((db) => ({
+                db,
+                library: db === `${prefix}main` ? MAIN_LIBRARY : String(db).slice(prefix.length),
+                syncSensitive: store.librarySetting(db, 'syncSensitive', false) === true,
+              }))
+              .sort((a, b) => a.db.localeCompare(b.db))
+            return json(res, 200, { libraries })
+          } catch (error) {
+            return json(res, 200, { libraries: [], error: String(error?.message ?? error) })
+          } finally {
+            try {
+              await remote.close?.()
+            } catch {
+              /* ignore */
+            }
+          }
         }
         if (path === 'credential-status') {
           const id = q.get('id') || ''

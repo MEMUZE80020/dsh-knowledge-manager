@@ -26,6 +26,11 @@ export async function syncLibrary({
     const outgoing = store.exportChanges(library, cursor.pushedAt ?? '', { includeSensitive: syncSensitive })
     const files = pushAttachments ? store.exportAttachments(library, outgoing.knowledge.map((row) => row.id)) : []
     const pulled = await remote.pull(remoteDb, cursor.pulledAt ?? '')
+    // Snapshot only when something actually arrives, instead of on every poll.
+    if ((pulled.knowledge ?? []).length || (pulled.tombstones ?? []).length) {
+      const ids = store.allIds(library)
+      if (ids.length) await store.snapshotRows(library, ids, 'sync')
+    }
     const applied = await store.applyRemoteChanges(library, pulled, { acceptSensitive: syncSensitive })
     const pushedResult = await remote.push(remoteDb, { ...outgoing, attachments: files })
     const pushed = typeof pushedResult === 'object' && pushedResult !== null ? Number(pushedResult.pushed) || 0 : Number(pushedResult) || 0

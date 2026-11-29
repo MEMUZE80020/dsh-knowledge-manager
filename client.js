@@ -122,7 +122,8 @@ window.__ModuleLoader__.load({
       {
         group: '库',
         items: [
-          { key: 'libs', label: '库与连接', hint: '外部连接与高级设置' },
+          { key: 'libs', label: '本地库', hint: '本机的知识库与占用' },
+          { key: 'cloud', label: '云端库', hint: '连接地址与云端副本' },
           { key: 'sync', label: '同步与备份', hint: '队列、备份与回滚' },
           { key: 'trash', label: '已删除', hint: '墓碑与还原' },
           { key: 'settings', label: '设置', hint: '同步、备份、注入与安全' },
@@ -856,43 +857,94 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function LibsPage({ onConnect, onSettings }) {
-      const { data } = useApi('state')
+    function LocalLibsPage() {
+      const { data, error, reload } = useApi('state')
+      return h(
+        Section,
+        { title: '本地库', desc: '知识先存在本机；同步会把每个库备份到云端，云端地址在「云端库」里配置', actions: h('button', { style: btn, onClick: reload }, '刷新') },
+        !data && error
+          ? h('div', { style: card }, h('div', { style: { color: '#c0392b' } }, `加载失败：${error}`), h('button', { style: btn, onClick: reload }, '重试'))
+          : null,
+        !data && !error ? h(Empty, { text: '加载中…' }) : null,
+        ...(data?.libraries ?? []).map((lib) =>
+          h(
+            'div',
+            { key: lib.library, style: card },
+            h('div', { style: { fontWeight: 600 } }, lib.library),
+            h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            h('div', { style: muted }, lib.library === 'dsh-main' ? '主库；同步时备份到云端的 <前缀>main' : '同步时备份到云端的 <前缀><库名>'),
+          ),
+        ),
+      )
+    }
+
+    function CloudLibsPage({ onConnect, onEdit }) {
       const [conns, setConns] = useState([])
-      const [librarySettings, setLibrarySettings] = useState(null)
+      const [openList, setOpenList] = useState({})
+      const [clouds, setClouds] = useState({})
+      const [settingsDb, setSettingsDb] = useState(null)
       const loadConns = () => fetch(`${API}/connections`).then((r) => r.json()).then((d) => setConns(d.connections || [])).catch(() => {})
       useEffect(() => {
         loadConns()
       }, [])
+      const loadCloud = async (connectionId) => {
+        setClouds((prev) => ({ ...prev, [connectionId]: { loading: true } }))
+        try {
+          const data = await api(`cloud-libraries?connectionId=${encodeURIComponent(connectionId)}`)
+          setClouds((prev) => ({ ...prev, [connectionId]: { loading: false, ...data } }))
+        } catch (error) {
+          setClouds((prev) => ({ ...prev, [connectionId]: { loading: false, libraries: [], error: String(error?.message || error) } }))
+        }
+      }
+      const toggle = (id) => {
+        const next = !openList[id]
+        setOpenList((prev) => ({ ...prev, [id]: next }))
+        if (next && !clouds[id]) loadCloud(id)
+      }
       return h(
         Section,
-        { title: '库与连接', desc: '库名不可改；用户不能新建库，只能添加外部连接', actions: h('button', { style: btnPrimary, onClick: onConnect }, '添加连接') },
-        !data ? h(Empty, { text: '加载中…' }) : null,
-        h('div', { style: { ...muted, marginTop: 4 } }, `外部连接（${conns.length}）`),
+        { title: '云端库', desc: '一个地址就是一个云端库；同步时每个本地库会写进该账号下以 dshkb_ 开头的独立数据库', actions: h('button', { style: btnPrimary, onClick: onConnect }, '添加连接') },
+        h('div', { style: { ...muted, marginTop: 4 } }, `连接（${conns.length}）`),
         ...conns.map((conn) =>
           h(
             'div',
-            { key: conn.id, style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-            h('div', { style: { flex: 1, minWidth: 160 } }, h('div', { style: { fontWeight: 600 } }, `${conn.host}:${conn.port} · ${conn.user}`), h('div', { style: muted }, `${conn.lastError ? `最近错误：${conn.lastError}` : conn.lastSyncAt ? `最近同步 ${String(conn.lastSyncAt).slice(0, 19)}` : '尚未同步'} · 附件同步：${conn.pushAttachments !== 0 ? '开' : '关'}`)),
-            h('button', { style: btn, onClick: async () => { await post('sync', { connectionId: conn.id }); loadConns() } }, '立即同步'),
-            h('button', { style: btn, onClick: () => onSettings?.(conn) }, '编辑'),
-            h('button', { style: btn, onClick: async () => { await post('disconnect', { id: conn.id }); loadConns() } }, '删除'),
-          ),
-        ),
-        ...(data?.libraries ?? []).map((lib) =>
-          h(
-            'div',
-            { key: lib.library, style: { ...card, flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-            h(
-              'div',
-              { style: { flex: 1, minWidth: 160 } },
-              h('div', { style: { fontWeight: 600 } }, lib.library),
-              h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            { key: conn.id, style: card },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('div', { style: { flex: 1, minWidth: 160 } },
+                h('div', { style: { fontWeight: 600 } }, `${conn.host}:${conn.port} · ${conn.user}`),
+                h('div', { style: muted }, `${conn.lastError ? `最近错误：${conn.lastError}` : conn.lastSyncAt ? `最近同步 ${String(conn.lastSyncAt).slice(0, 19)}` : '尚未同步'} · 附件同步：${conn.pushAttachments !== 0 ? '开' : '关'}`),
+              ),
+              h('button', { style: btn, onClick: () => toggle(conn.id) }, openList[conn.id] ? '收起云端库' : '查看云端库'),
+              h('button', { style: btn, onClick: async () => { await post('sync', { connectionId: conn.id }); loadConns(); if (openList[conn.id]) loadCloud(conn.id) } }, '立即同步'),
+              h('button', { style: btn, onClick: () => onEdit?.(conn) }, '编辑'),
+              h('button', { style: btn, onClick: async () => { await post('disconnect', { id: conn.id }); loadConns() } }, '删除'),
             ),
-            h('button', { style: btn, onClick: () => setLibrarySettings(lib.library) }, '设置'),
+            openList[conn.id]
+              ? h(
+                  'div',
+                  { style: { marginTop: 8, borderTop: hair, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 } },
+                  clouds[conn.id]?.loading
+                    ? h('div', { style: muted }, '正在连接云端…')
+                    : clouds[conn.id]?.error
+                      ? h('div', { style: { color: '#c0392b' } }, `读取失败：${clouds[conn.id].error}`)
+                      : (clouds[conn.id]?.libraries ?? []).length
+                        ? clouds[conn.id].libraries.map((item) =>
+                            h(
+                              'div',
+                              { key: item.db, style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                              h('div', { style: { flex: 1, minWidth: 140 } },
+                                h('div', null, item.db),
+                                h('div', { style: muted }, `对应本地库：${item.library}${item.syncSensitive ? ' · 同步敏感数据：开' : ''}`),
+                              ),
+                              h('button', { style: btn, onClick: () => setSettingsDb(item.db) }, '设置'),
+                            ),
+                          )
+                        : h('div', { style: muted }, '云端还没有这个插件的库，点「立即同步」创建'),
+                )
+              : null,
           ),
         ),
-        librarySettings ? h(LibrarySettingsDialog, { library: librarySettings, onClose: () => setLibrarySettings(null) }) : null,
+        settingsDb ? h(LibrarySettingsDialog, { library: settingsDb, onClose: () => setSettingsDb(null) }) : null,
       )
     }
 
@@ -918,9 +970,7 @@ window.__ModuleLoader__.load({
           'div',
           { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 460, maxWidth: '92vw', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
           h('div', { style: { fontWeight: 600, fontSize: 15 } }, `库设置 · ${library}`),
-          h('div', { style: muted }, library === 'dsh-main'
-            ? 'dsh-main 是本机主库，同步时会推到云端的 dshkb_<账号>_main；下面的开关只影响这一个库，默认关闭。'
-            : '只影响这个云端库；默认值都是关闭。'),
+          h('div', { style: muted }, '只影响这个云端库；默认值都是关闭。'),
           !form
             ? h('div', { style: muted }, '加载中…')
             : h(
@@ -2000,7 +2050,8 @@ window.__ModuleLoader__.load({
       else if (active === 'entries') body = h(EntriesPage, { onOpen: open, flashId, clearFlash: () => setFlashId('') })
       else if (active === 'added') body = h(AddedPage, { onOpen: open })
       else if (active === 'uncertain') body = h(UncertainPage, { onOpen: open, onJump: (section) => { setDetail(null); setActive(section) } })
-      else if (active === 'libs') body = h(LibsPage, { onConnect: () => setDetail({ type: 'connect' }), onSettings: (conn) => setDetail({ type: 'connect', connection: conn }) })
+      else if (active === 'libs') body = h(LocalLibsPage)
+      else if (active === 'cloud') body = h(CloudLibsPage, { onConnect: () => setDetail({ type: 'connect' }), onEdit: (conn) => setDetail({ type: 'connect', connection: conn }) })
       else if (active === 'sync') body = h(SyncPage)
       else if (active === 'trash') body = h(TrashPage)
       else if (active === 'settings') body = h(SettingsPage)

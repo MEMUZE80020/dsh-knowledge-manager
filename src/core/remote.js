@@ -23,7 +23,7 @@ export function remotePrefixFor(user) {
 }
 
 function ident(name) {
-  if (!/^[a-z0-9_]{1,64}$/i.test(String(name))) throw new Error(`invalid identifier: ${name}`)
+  if (!/^[a-z0-9_-]{1,64}$/i.test(String(name))) throw new Error(`invalid identifier: ${name}`)
   return `\`${name}\``
 }
 
