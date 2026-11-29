@@ -92,6 +92,18 @@ export function createMysqlRemote(options) {
     return name
   }
 
+  /** Rows already in a remote library; 0 when the tables are not there yet. */
+  async function countKnowledge(db) {
+    const conn = await connection()
+    try {
+      const [rows] = await conn.query(`SELECT COUNT(*) AS n FROM ${ident(db)}.${ident(`${prefix}knowledge`)}`)
+      const row = (rows && rows[0]) || {}
+      return Number(row.n ?? Object.values(row)[0]) || 0
+    } catch {
+      return 0
+    }
+  }
+
   async function ensureSchema(db) {
     const conn = await connection()
     await conn.query(`USE ${ident(db)}`)
@@ -360,5 +372,5 @@ export function createMysqlRemote(options) {
     return { pushed, attachments: filesPushed }
   }
 
-  return { listDatabases, createDatabase, ensureSchema, pull, push, close }
+  return { listDatabases, createDatabase, ensureSchema, countKnowledge, pull, push, close }
 }

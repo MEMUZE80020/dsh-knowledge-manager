@@ -36,8 +36,19 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
         databases = [fresh]
       }
       for (const db of databases) {
-        await remote.ensureSchema(db)
         const library = String(db).slice(prefix.length)
+        // An empty remote database has nothing to mirror yet; creating a local
+        // replica for it is what used to leave blank libraries in the panel.
+        if (!store.hasLibrary(library)) {
+          let remoteRows = 0
+          try {
+            remoteRows = typeof remote.countKnowledge === 'function' ? await remote.countKnowledge(db) : 1
+          } catch {
+            remoteRows = 0
+          }
+          if (!remoteRows) continue
+        }
+        await remote.ensureSchema(db)
         await store.ensureLibrary(library, { kind: 'remote', originHost: conn.host, remoteDb: db, createdBy: 'plugin' })
         const ids = store.allIds(library)
         if (ids.length) await store.snapshotRows(library, ids, 'sync')
@@ -51,6 +62,7 @@ export async function syncAllLibraries({ store, credentials, remoteFactory = cre
           }),
         )
       }
+      store.pruneEmptyLibraries()
       store.markConnection(conn.id, { error: '' })
     } catch (error) {
       let message = String(error?.message ?? error)

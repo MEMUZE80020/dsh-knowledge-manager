@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { loadSettingsFile, saveSettingsFile } from './settings-file.js'
@@ -90,6 +90,8 @@ export class KnowledgeStore {
           .run(MAIN_LIBRARY, 'main', 'plugin', now())
       }
       this.#openLib(MAIN_LIBRARY)
+      this.pruneEmptyLibraries()
+      this.#sweepLibraryFiles()
       return this
     })
   }
@@ -784,6 +786,84 @@ export class KnowledgeStore {
       }
       return { ok: true }
     })
+  }
+
+  hasLibrary(name) {
+    return Boolean(this.meta.prepare('SELECT name FROM kb_library WHERE name = ?').get(name))
+  }
+
+  /**
+   * Remove mirror libraries that ended up with nothing in them. A remote
+   * database that is still empty should not leave an empty row in the panel.
+   * The main library is never touched.
+   */
+  pruneEmptyLibraries() {
+    let removed = 0
+    for (const lib of this.listLibraries()) {
+      if (lib.kind === 'main') continue
+      let stats
+      try {
+        stats = this.stats(lib.name)
+      } catch {
+        continue
+      }
+      if (stats.total || stats.revisions || stats.tombstones || (stats.attachments?.n ?? 0)) continue
+      try {
+        this.meta.prepare('DELETE FROM kb_library WHERE name = ?').run(lib.name)
+        this.meta.prepare('DELETE FROM kb_global_entry WHERE library = ?').run(lib.name)
+        this.meta.prepare('DELETE FROM kb_cursor WHERE lib = ?').run(lib.name)
+      } catch {
+        /* keep going: the files still get removed below */
+      }
+      const db = this.libs.get(lib.name)
+      if (db) {
+        try {
+          db.close()
+        } catch {
+          /* ignore */
+        }
+        this.libs.delete(lib.name)
+      }
+      for (const path of [
+        join(this.root, 'libraries', `${lib.name}.db`),
+        join(this.root, 'libraries', `${lib.name}.db-shm`),
+        join(this.root, 'libraries', `${lib.name}.db-wal`),
+        attachmentDir(this.root, lib.name),
+      ]) {
+        try {
+          rmSync(path, { recursive: true, force: true })
+        } catch {
+          /* ignore */
+        }
+      }
+      removed += 1
+    }
+    return removed
+  }
+
+  /** Delete .db / -wal / -shm files whose library row no longer exists. */
+  #sweepLibraryFiles() {
+    let files = []
+    try {
+      files = readdirSync(join(this.root, 'libraries'))
+    } catch {
+      return 0
+    }
+    const known = new Set(this.listLibraries().map((lib) => lib.name))
+    let removed = 0
+    for (const file of files) {
+      const match = /^(.+?)\.db(?:-(?:wal|shm))?$/.exec(file)
+      if (!match) continue
+      const name = match[1]
+      if (known.has(name)) continue
+      try {
+        rmSync(join(this.root, 'libraries', file), { force: true })
+        removed += 1
+      } catch {
+        /* still held by the running process; the next start will remove it */
+      }
+    }
+    return removed
   }
 
   markConnection(id, { at = created_at(), error = '' } = {}) {
