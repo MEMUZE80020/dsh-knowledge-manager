@@ -38,7 +38,8 @@ export async function syncLibrary({
       .prepare('INSERT OR REPLACE INTO kb_cursor(lib, pulled_at, pushed_at) VALUES (?, ?, ?)')
       .run(library, nowIso, nowIso)
     store.clearQueue?.(library)
-    return { library, applied, pushed, attachmentsApplied, attachmentsPushed, manual }
+    const appliedCount = typeof applied === 'object' && applied !== null ? Number(applied.applied) || 0 : Number(applied) || 0
+    return { library, applied, appliedCount, pushed, attachmentsApplied, attachmentsPushed, manual }
   }
 
   try {

@@ -1320,7 +1320,11 @@ window.__ModuleLoader__.load({
           const results = res?.results ?? []
           const errors = results.filter((r) => r.error)
           const pushed = results.reduce((n, r) => n + Number(r.pushed || 0), 0)
-          const pulled = results.reduce((n, r) => n + Number(r.applied || 0), 0)
+          const pulled = results.reduce((n, r) => {
+            if (typeof r.appliedCount === 'number') return n + r.appliedCount
+            if (r.applied && typeof r.applied === 'object') return n + (Number(r.applied.applied) || 0)
+            return n + (Number(r.applied) || 0)
+          }, 0)
           const files = results.reduce((n, r) => n + Number(r.attachmentsPushed || 0) + Number(r.attachmentsApplied || 0), 0)
           if (errors.length) setMsg({ kind: 'error', text: `同步失败：${errors.map((e) => e.error).join('；')}` })
           else if (!pushed && !pulled && !files) setMsg({ kind: 'ok', text: '云端与本地一致，无需同步' })
