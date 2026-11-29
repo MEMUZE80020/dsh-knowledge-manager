@@ -805,7 +805,10 @@ export class KnowledgeStore {
         }
         if (syncSensitive !== undefined && syncSensitive !== null) entry.syncSensitive = syncSensitive === true
         else if (previous?.syncSensitive !== undefined) entry.syncSensitive = previous.syncSensitive
-        if (password !== undefined && password !== null) entry.password = String(password)
+        // An empty field means "leave the stored password alone"; only a typed
+        // value replaces it. Saving the form with the password box blank used
+        // to erase the saved password.
+        if (password !== undefined && password !== null && String(password) !== '') entry.password = String(password)
         else if (previous?.password) entry.password = previous.password
         data.connections[nextId] = entry
         if (id && id !== nextId) delete data.connections[id]
