@@ -6,6 +6,15 @@
 
 ![条目管理](docs/screenshots/entries.png)
 
+## 仓库
+
+| 站点 | 地址 |
+| --- | --- |
+| Gitee（国内推荐） | https://gitee.com/memuze/dsh-knowledge-manager |
+| GitHub | https://github.com/MEMUZE80020/dsh-knowledge-manager |
+
+两个仓库同步发布同一份代码；更新检查会同时查询，优先采用 Gitee 的结果。
+
 ## 装好之后，你会得到什么
 
 - **不再重复踩坑**：以前调试过的报错、配置、项目约定，下次提问会自动被检索出来，不用你重新解释一遍。
@@ -18,20 +27,28 @@
 ## 安装
 
 ```bash
+# 国内推荐（Gitee）
+dsh plugin --profile web add https://gitee.com/memuze/dsh-knowledge-manager.git
+
+# 或 GitHub
 dsh plugin --profile web add github:MEMUZE80020/dsh-knowledge-manager
 ```
 
 或在 DSH 的「插件 → 添加插件」里填：
 
 ```
-github:MEMUZE80020/dsh-knowledge-manager
+https://gitee.com/memuze/dsh-knowledge-manager.git
 ```
+
+（GitHub 用户填 `github:MEMUZE80020/dsh-knowledge-manager`。）
 
 重启 DSH 后，侧栏出现「知识管理」，同时注册 `kb_search` / `kb_record` / `kb_catalog` 等工具。
 
 ## 手动安装（ZIP）
 
-1. 下载 [dsh-knowledge-manager-0.3.7.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.7/dsh-knowledge-manager-0.3.7.tgz)
+1. 下载安装包（任选其一）：
+   - Gitee：[dsh-knowledge-manager-0.3.7.tgz](https://gitee.com/memuze/dsh-knowledge-manager/releases/download/v0.3.7/dsh-knowledge-manager-0.3.7.tgz)
+   - GitHub：[dsh-knowledge-manager-0.3.7.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.7/dsh-knowledge-manager-0.3.7.tgz)
 2. 解压到一个目录（`tar -xzf`，无需构建）
 3. DSH「插件 → 添加插件」选择解压目录；或 `dsh plugin --profile web add <解压目录绝对路径>`
 4. 重启 DSH 生效
@@ -48,7 +65,7 @@ github:MEMUZE80020/dsh-knowledge-manager
 - 疑似（黄色）/ 敏感（红色）标签；连接级「同步敏感数据」开关（高级设置，默认关闭）
 - 对话知识卡片：新增、更新（修订）、引用，按写入时快照显示
 - 本地即时推送、云端轮询、手动同步；同步队列在云端库页的悬浮窗查看
-- 版本号与更新检查从 `package.json` 读取，GitHub 更新检查内置国内加速通道
+- 版本号从 `package.json` 读取；更新检查同时查 Gitee 与 GitHub（含国内加速镜像），优先采纳 Gitee，下载时两个源并行竞速
 
 ## 已完成的清单
 

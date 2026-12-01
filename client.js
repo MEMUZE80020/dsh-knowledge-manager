@@ -2837,7 +2837,7 @@ window.__ModuleLoader__.load({
                 'div',
                 { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '16px 18px', width: 560, maxWidth: '92vw', maxHeight: '80vh', overflow: 'auto', border: hair, boxShadow: '0 12px 40px rgba(0,0,0,.3)', display: 'flex', flexDirection: 'column', gap: 10 } },
                 h('div', { style: { fontWeight: 600, fontSize: 15 } }, `发现新版本 ${update?.latest || ''}`),
-                h('div', { style: { fontSize: 12, opacity: 0.7 } }, `当前版本 v${update?.current || KB_VERSION}`),
+                h('div', { style: { fontSize: 12, opacity: 0.7 } }, `当前版本 v${update?.current || KB_VERSION}${update?.site ? ` · 来源 ${{ gitee: 'Gitee', github: 'GitHub' }[update.site] || update.site}` : ''}`),
                 update?.body ? h(MarkdownView, { text: update.body }) : h('div', { style: muted }, '该版本没有填写更新说明。'),
                 updateMsg ? h('div', { style: { ...muted, color: updateMsg.startsWith('更新已') ? '#2e9a6a' : '#c0392b' } }, updateMsg) : null,
                 h(

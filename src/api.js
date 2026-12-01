@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -10,6 +10,15 @@ import { homedir } from 'node:os'
 import { syncAllLibraries } from './core/sync-all.js'
 
 const VERSION = readOwnVersion()
+
+// Both remotes carry the same releases and tags. The update check asks them in
+// parallel and prefers Gitee: it is the faster of the two from inside mainland
+// China, so a person updating gets the answer (and the tarball) sooner.
+const SITES = [
+  { id: 'gitee', kind: 'gitee', repo: 'memuze/dsh-knowledge-manager', api: 'https://gitee.com/api/v5' },
+  { id: 'github', kind: 'github', repo: 'MEMUZE80020/dsh-knowledge-manager', api: 'https://api.github.com' },
+]
+const PREFERRED_SITE = 'gitee'
 
 function readOwnVersion() {
   try {
@@ -89,6 +98,48 @@ function json(res, status, body) {
     'cache-control': 'no-store',
   })
   res.end(payload)
+}
+
+/** Compare two release tags, tolerating a leading v and missing segments. */
+function cmpTag(a, b) {
+  const pa = String(a || '').replace(/^v/, '').split('.').map((n) => Number(n) || 0)
+  const pb = String(b || '').replace(/^v/, '').split('.').map((n) => Number(n) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0)
+    if (d !== 0) return d > 0 ? 1 : -1
+  }
+  return 0
+}
+
+/**
+ * Fetch every URL at once and resolve with the first non-empty body.
+ * Order in the list only breaks ties: a fast mirror wins over a slow one.
+ */
+async function firstBody(urls) {
+  if (!urls.length) return null
+  return new Promise((resolve) => {
+    let pending = urls.length
+    let settled = false
+    for (const url of urls) {
+      fetch(url)
+        .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+        .then((buf) => {
+          if (settled) return
+          if (buf && buf.byteLength > 0) {
+            settled = true
+            resolve(Buffer.from(buf))
+            return
+          }
+          pending -= 1
+          if (pending === 0) resolve(null)
+        })
+        .catch(() => {
+          if (settled) return
+          pending -= 1
+          if (pending === 0) resolve(null)
+        })
+    }
+  })
 }
 
 /**
@@ -502,52 +553,118 @@ export function createApiHandler(getStore, options = {}) {
           return json(res, 200, { sessionId, groups })
         }
         if (path === 'update-check' || path === 'self-update') {
-          const REPO = 'MEMUZE80020/dsh-knowledge-manager'
-          const API_MIRRORS = ['https://api.github.com', 'https://api.kkgithub.com']
-          const DL_MIRRORS = ['', 'https://gh-proxy.com/', 'https://ghfast.top/', 'https://ghproxy.net/', 'https://hub.gitmirror.com/']
-          const getJson = async (url) => {
-            const resp = await fetch(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-knowledge-manager' } })
+          // Ask every site at once: the slow one must not hold the other back.
+          const getJson = async (url, headers) => {
+            const resp = await fetch(url, { headers })
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
             return resp.json()
           }
-          let rel = null
-          for (const base of API_MIRRORS) {
-            try {
-              rel = await getJson(`${base}/repos/${REPO}/releases/latest`)
-              break
-            } catch {
-              /* next mirror */
-            }
-          }
-          if (!rel) return json(res, 200, path === 'update-check' ? { latest: '', error: '无法访问 GitHub' } : { ok: false, error: '无法访问 GitHub' })
-          const latest = String(rel.tag_name || '')
-          if (path === 'update-check') {
-            return json(res, 200, { current: VERSION, latest, url: String(rel.html_url || ''), name: String(rel.name || ''), body: String(rel.body || '') })
-          }
-          const root = dirname(dirname(fileURLToPath(import.meta.url)))
-          const tarballPath = `https://github.com/${REPO}/archive/refs/tags/${latest}.tar.gz`
-          try {
-            let buf = null
-            for (const prefix of DL_MIRRORS) {
+          const ghHeaders = { accept: 'application/vnd.github+json', 'user-agent': 'dsh-knowledge-manager' }
+          const giteeHeaders = { accept: 'application/json', 'user-agent': 'dsh-knowledge-manager' }
+
+          // Each probe resolves to a release description or null; a site being
+          // down is a normal outcome, not an error worth surfacing.
+          const probeRelease = async (site) => {
+            const bases = site.kind === 'gitee' ? [site.api] : [site.api, 'https://api.kkgithub.com']
+            const headers = site.kind === 'gitee' ? giteeHeaders : ghHeaders
+            for (const base of bases) {
               try {
-                const resp = await fetch(prefix + tarballPath)
-                if (!resp.ok) continue
-                buf = Buffer.from(await resp.arrayBuffer())
-                break
+                const rel = await getJson(`${base}/repos/${site.repo}/releases/latest`, headers)
+                if (rel && rel.tag_name) {
+                  return {
+                    site: site.id,
+                    kind: site.kind,
+                    repo: site.repo,
+                    latest: String(rel.tag_name || ''),
+                    url: String(rel.html_url || ''),
+                    name: String(rel.name || rel.tag_name || ''),
+                    body: String(rel.body || ''),
+                  }
+                }
               } catch {
-                /* next mirror */
+                /* fall through to the tag list */
+              }
+              // A bare tag still tells us a newer build exists, even when nobody
+              // wrote release notes for it.
+              try {
+                const tags = await getJson(`${base}/repos/${site.repo}/tags`, headers)
+                const tag = Array.isArray(tags) && tags.length ? String(tags[0].name || '') : ''
+                if (tag) {
+                  const home = site.kind === 'gitee' ? 'https://gitee.com' : 'https://github.com'
+                  return {
+                    site: site.id,
+                    kind: site.kind,
+                    repo: site.repo,
+                    latest: tag,
+                    url: `${home}/${site.repo}/releases/tag/${tag}`,
+                    name: tag,
+                    body: '',
+                  }
+                }
+              } catch {
+                /* try the next base */
               }
             }
+            return null
+          }
+
+          const probed = await Promise.all(SITES.map((site) => probeRelease(site).catch(() => null)))
+          const found = probed.filter(Boolean)
+          if (!found.length) {
+            return json(res, 200, path === 'update-check' ? { latest: '', error: '无法访问 GitHub 或 Gitee' } : { ok: false, error: '无法访问 GitHub 或 Gitee' })
+          }
+          // Prefer Gitee when both answered, then the highest version.
+          found.sort((a, b) => {
+            if (a.site === PREFERRED_SITE && b.site !== PREFERRED_SITE) return -1
+            if (b.site === PREFERRED_SITE && a.site !== PREFERRED_SITE) return 1
+            return cmpTag(b.latest, a.latest)
+          })
+          const rel = found[0]
+          const latest = rel.latest
+          if (path === 'update-check') {
+            return json(res, 200, {
+              current: VERSION,
+              latest,
+              url: rel.url,
+              name: rel.name,
+              body: rel.body,
+              site: rel.site,
+              sites: found.map((r) => ({ site: r.site, latest: r.latest, url: r.url })),
+            })
+          }
+
+          const root = dirname(dirname(fileURLToPath(import.meta.url)))
+          // Build one download URL per site and race them; the first usable body
+          // wins, so a slow mirror never blocks the update.
+          const tarballUrls = []
+          for (const r of found) {
+            if (r.kind === 'gitee') {
+              tarballUrls.push(`https://gitee.com/${r.repo}/repository/archive/${latest}.tar.gz`)
+              tarballUrls.push(`https://gitee.com/${r.repo}/archive/${latest}.tar.gz`)
+            } else {
+              const raw = `https://github.com/${r.repo}/archive/refs/tags/${latest}.tar.gz`
+              for (const prefix of ['', 'https://gh-proxy.com/', 'https://ghfast.top/', 'https://ghproxy.net/', 'https://hub.gitmirror.com/']) {
+                tarballUrls.push(prefix + raw)
+              }
+            }
+          }
+          try {
+            const buf = await firstBody(tarballUrls)
             if (!buf) return json(res, 200, { ok: false, error: '下载更新包失败' })
             const tmp = mkdtempSync(join(tmpdir(), 'kb-upd-'))
             const tgz = join(tmp, 'pkg.tar.gz')
             writeFileSync(tgz, buf)
             execFileSync('tar', ['-xzf', tgz, '-C', tmp], { windowsHide: true })
-            const dir = readdirSync(tmp).find((n) => n.startsWith('dsh-knowledge-manager-') && n !== 'pkg.tar.gz')
+            // A GitHub tag archive unpacks into <repo>-<tag>/; a Gitee one into
+            // <repo>/. accept either and fall back to the temp root.
+            const dir = readdirSync(tmp).find((n) => {
+              if (n === 'pkg.tar.gz') return false
+              return statSync(join(tmp, n)).isDirectory()
+            })
             const base = dir ? join(tmp, dir) : tmp
             for (const name of readdirSync(base)) cpSync(join(base, name), join(root, name), { recursive: true, force: true })
             rmSync(tmp, { recursive: true, force: true })
-            return json(res, 200, { ok: true, needsRestart: true, version: latest })
+            return json(res, 200, { ok: true, needsRestart: true, version: latest, site: rel.site })
           } catch (error) {
             return json(res, 200, { ok: false, error: String(error?.message ?? error) })
           }
