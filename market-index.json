@@ -28,11 +28,11 @@
       "versions": [
         {
           "version": "0.3.7",
-          "publishTimestamp": 1796114673,
+          "publishTimestamp": 1796115750,
           "source": {
             "type": "git",
             "url": "https://gitee.com/memuze/dsh-knowledge-manager",
-            "commit": "3518067f37850a594abdd84fc88f41d9e55c5b5c"
+            "commit": "0e3a404867dc79cc028271f2cf3d2bbd6405f22d"
           }
         }
       ]

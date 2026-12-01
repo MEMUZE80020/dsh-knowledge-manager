@@ -1,5 +1,7 @@
-url: https://github.com/MEMUZE80020/dsh-knowledge-manager
-name: MEMUZE80020/dsh-knowledge-manager
+# 下载源优先 Gitee；GitHub 作为备用仓库同时列出。
+url: https://gitee.com/memuze/dsh-knowledge-manager
+mirror: https://github.com/MEMUZE80020/dsh-knowledge-manager
+name: memuze/dsh-knowledge-manager
 category: memory
 description:
   en: Local SQLite knowledge base with optional MariaDB/MySQL libraries, turn-by-turn knowledge cards, sensitivity classification and two-way sync for DeepSeek Harness.
