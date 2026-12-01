@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useRef } = React
 
     const PANEL_ID = 'dsh-knowledge-manager'
-    let KB_VERSION = '0.3.5'
+    let KB_VERSION = '0.3.6'
     const API = `${(typeof window !== 'undefined' && window.__KB_API_BASE__) || ''}/kb-api`
 
     let pendingSection = ''
@@ -54,11 +54,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function openKnowledgePage(section = 'entries', flashId = '') {
-      pendingSection = section
+    function openKnowledgePage(section = 'entries', flashId = '', deleted = false) {
+      pendingSection = deleted ? 'trash' : section
       pendingFlashId = flashId
       try {
-        window.dispatchEvent(new CustomEvent('dsh-kb-section', { detail: { section, flashId } }))
+        window.dispatchEvent(new CustomEvent('dsh-kb-section', { detail: { section: pendingSection, flashId } }))
       } catch {
         /* ignore */
       }
@@ -265,7 +265,7 @@ window.__ModuleLoader__.load({
         { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' } },
+          { style: { display: 'flex', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', position: 'sticky', top: 0, zIndex: 10, padding: '8px 0', background: 'var(--dsd-canvas, Canvas)', borderBottom: '1px solid var(--dsd-border, rgba(0,0,0,.08))' } },
           h(
             'div',
             { style: { flex: 1, minWidth: 160 } },
@@ -295,20 +295,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------- confirm gate
-    function useCountdown(seconds) {
-      const [left, setLeft] = useState(0)
-      useEffect(() => {
-        if (left <= 0) return undefined
-        const timer = setTimeout(() => setLeft((v) => v - 1), 1000)
-        return () => clearTimeout(timer)
-      }, [left])
-      return {
-        left,
-        start: () => setLeft(seconds),
-        ready: left <= 0,
-        reset: () => setLeft(0),
-      }
-    }
+    // useCountdown removed: recoverable delete only needs a second confirmation, no wait
 
     function Popover({ open, onClose, children, placement = 'auto', title }) {
       useEffect(() => {
@@ -352,18 +339,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ConfirmDialog({ open, title, desc, seconds, confirmLabel, onConfirm, onClose }) {
-      const [left, setLeft] = useState(seconds)
-      useEffect(() => {
-        if (!open) return undefined
-        setLeft(seconds)
-        return undefined
-      }, [open, seconds])
-      useEffect(() => {
-        if (!open || left <= 0) return undefined
-        const timer = setTimeout(() => setLeft((v) => v - 1), 1000)
-        return () => clearTimeout(timer)
-      }, [open, left])
+    function ConfirmDialog({ open, title, desc, confirmLabel, onConfirm, onClose }) {
       if (!open) return null
       return h(
         'div',
@@ -377,57 +353,134 @@ window.__ModuleLoader__.load({
             'div',
             { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 } },
             h('button', { style: btn, onClick: onClose }, '取消'),
-            h('button', { style: { ...btnPrimary, opacity: left > 0 ? 0.55 : 1 }, disabled: left > 0, onClick: onConfirm }, left > 0 ? `${confirmLabel || '确认'}（${left}s）` : confirmLabel || '确认'),
+            h('button', { style: btnPrimary, onClick: onConfirm }, confirmLabel || '确认'),
+          ),
+        ),
+      )
+    }
+
+    // ---------------------------------------------------------------- entry view modal
+    function EntryViewModal({ library, id, onClose }) {
+      const { data, reload } = useApi(`entry?lib=${encodeURIComponent(library)}&id=${encodeURIComponent(id)}`)
+      const [body, setBody] = useState(null)
+      const [title, setTitle] = useState('')
+      const [tags, setTags] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [saved, setSaved] = useState(false)
+      const [saveError, setSaveError] = useState('')
+      useEffect(() => {
+        if (!data?.entry) return
+        if (body === null) {
+          setBody(data.entry.body || '')
+          setTitle(data.entry.title || '')
+          setTags(data.entry.tags || '')
+        }
+      }, [data])
+      if (!data) return null
+      const entry = data.entry
+      const doSave = async () => {
+        setBusy(true)
+        setSaveError('')
+        try {
+          const res = await post('modify', { lib: library, id, title, body, tags })
+          if (res.ok) {
+            reload()
+            onClose()
+          } else {
+            setSaveError(res.error || '保存失败')
+          }
+        } catch (e) {
+          console.error('EntryViewModal doSave error:', e)
+          setSaveError(e.message || String(e))
+        }
+        setBusy(false)
+      }
+      return h(
+        'div',
+        { style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10000 } },
+        h(
+          'div',
+          { style: { background: 'Canvas', color: 'CanvasText', borderRadius: 12, padding: '20px 24px', width: 'min(680px, 92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column', boxShadow: '0 16px 48px rgba(0,0,0,.3)' } },
+          h('div', { style: { fontWeight: 600, fontSize: 15 } }, entry.title || '(无标题)'),
+          h('div', { style: { ...muted, display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+            chip(library), chip(entry.tier), entry.sensitivity === 'sensitive' ? sensitiveChip() : chip(entry.sensitivity), chip(entry.source),
+            entry.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11 } }, '已删除') : null,
+          ),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 12 } },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              h('label', { style: { ...muted, width: 60 } }, '标题'),
+              h('input', { value: title, onChange: (e) => setTitle(e.target.value), style: { ...input, flex: 1 } })),
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'flex-start' } },
+              h('label', { style: { ...muted, width: 60, paddingTop: 10 } }, '正文'),
+              h('textarea', { value: body ?? '', onChange: (e) => setBody(e.target.value), style: { ...input, flex: 1, minHeight: 200, fontFamily: 'inherit' } })),
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              h('label', { style: { ...muted, width: 60 } }, '标签'),
+              h('input', { value: tags, onChange: (e) => setTags(e.target.value), style: { ...input, flex: 1 } })),
+          ),
+          saveError ? h('div', { style: { ...muted, color: '#c0392b', marginTop: 10 } }, saveError) : null,
+          h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14, alignItems: 'center' } },
+            saved ? h('span', { style: { ...muted, color: '#2e9a6a' } }, '已保存') : null,
+            h('button', { style: btn, disabled: busy, onClick: onClose }, '关闭'),
+            h('button', { style: btnPrimary, disabled: busy, onClick: doSave }, busy ? '保存中…' : '保存'),
           ),
         ),
       )
     }
 
     // ---------------------------------------------------------------- entries
-    function EntryRow({ item, library, onOpen, selected, onSelect, background, highlight, onClassify, onToggleSensitive, badge }) {
+    function EntryRow({ item, library, onOpen, selected, onSelect, background, highlight, onClassify, onToggleSensitive, badge, onView, onDelete }) {
       return h(
         'div',
         { 'data-kb-id': item.id, style: rowStyle(background), onClick: () => (selected !== undefined ? onSelect(item.id) : onOpen({ library, id: item.id })) },
-        h(
-          'div',
-          { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-          selected !== undefined
-            ? h('input', {
-                type: 'checkbox',
-                checked: selected,
-                onClick: (e) => e.stopPropagation(),
-                onChange: () => onSelect(item.id),
-              })
-            : null,
-          h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
-          item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
-          item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
-          chip(library),
-          onToggleSensitive
-            ? h('button', {
-                style: { ...btn, padding: '1px 8px', fontSize: 12 },
-                onClick: (e) => { e.stopPropagation(); onToggleSensitive(item.sensitivity === 'sensitive' ? 'safe' : 'sensitive') },
-              }, item.sensitivity === 'sensitive' ? '设为普通' : '设为敏感')
-            : null,
-        ),
-        h('div', { style: muted }, item.snippet || ''),
-        h('div', { style: { ...muted, display: 'flex', gap: 10, flexWrap: 'wrap' } }, item.tags ? `#${item.tags}` : '', String(item.updatedAt || '').slice(0, 19)),
-        item.sensitivity === 'uncertain' && onClassify
-          ? h(
+        h('div', { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+          h('div', { style: { flex: 1, minWidth: 0 } },
+            h(
               'div',
-              { style: { display: 'flex', gap: 6, marginTop: 2 } },
-              h(
-                'button',
-                { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('safe') } },
-                '通过',
-              ),
-              h(
-                'button',
-                { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('sensitive') } },
-                '设为敏感',
-              ),
-            )
-          : null,
+              { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+              selected !== undefined
+                ? h('input', {
+                    type: 'checkbox',
+                    checked: selected,
+                    onClick: (e) => e.stopPropagation(),
+                    onChange: () => onSelect(item.id),
+                  })
+                : null,
+              h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
+              item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
+              item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
+              chip(library),
+            ),
+            h('div', { style: { ...muted, fontSize: 11 } }, String(item.updatedAt || '').slice(0, 19)),
+            h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12, color: 'inherit', marginTop: 4, lineHeight: '18px', maxHeight: '38px', overflow: 'hidden' } }, item.snippet || ''),
+            item.tags ? h('div', { style: { ...muted, fontSize: 11 } }, `标签：${item.tags}`) : null,
+            item.sensitivity === 'uncertain' && onClassify
+              ? h(
+                  'div',
+                  { style: { display: 'flex', gap: 6, marginTop: 2 } },
+                  h(
+                    'button',
+                    { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('safe') } },
+                    '通过',
+                  ),
+                  h(
+                    'button',
+                    { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('sensitive') } },
+                    '设为敏感',
+                  ),
+                )
+              : null,
+          ),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            onToggleSensitive
+              ? h('button', {
+                  style: { ...btn, padding: '1px 8px', fontSize: 12 },
+                  onClick: (e) => { e.stopPropagation(); onToggleSensitive(item.sensitivity === 'sensitive' ? 'safe' : 'sensitive') },
+                }, item.sensitivity === 'sensitive' ? '设为普通' : '设为敏感')
+              : null,
+            onDelete ? h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12, color: '#c0392b' }, onClick: (e) => { e.stopPropagation(); onDelete(item.id, library) } }, '删除') : null,
+            onView ? h('button', { style: { ...btnPrimary, padding: '1px 8px', fontSize: 12, background: '#3a6ea5', color: '#fff' }, onClick: (e) => { e.stopPropagation(); onView({ library, id: item.id }) } }, '详情') : null,
+          ),
+        ),
       )
     }
 
@@ -474,12 +527,51 @@ window.__ModuleLoader__.load({
     }
 
     function EntryDetail({ library, id, onBack }) {
-      const { data } = useApi(`entry?lib=${encodeURIComponent(library)}&id=${encodeURIComponent(id)}`)
+      const { data, reload } = useApi(`entry?lib=${encodeURIComponent(library)}&id=${encodeURIComponent(id)}`)
       const [lightbox, setLightbox] = useState(null)
+      const [editOpen, setEditOpen] = useState(false)
+      const [editTitle, setEditTitle] = useState('')
+      const [editBody, setEditBody] = useState('')
+      const [editTags, setEditTags] = useState('')
+      const [editBusy, setEditBusy] = useState(false)
+      const [editSaved, setEditSaved] = useState(false)
+      useEffect(() => {
+        if (!data?.entry) return
+        if (!editOpen) {
+          setEditTitle(data.entry.title || '')
+          setEditBody(data.entry.body || '')
+          setEditTags(data.entry.tags || '')
+          setEditSaved(false)
+        }
+      }, [data, editOpen])
       const attachments = data?.attachments ?? []
+      const doEditSave = async () => {
+        setEditBusy(true)
+        try {
+          const res = await post('modify', {
+            lib: library,
+            id,
+            title: editTitle,
+            body: editBody,
+            tags: editTags,
+          })
+          if (res.ok) {
+            setEditOpen(false)
+            setEditSaved(true)
+            reload()
+            setTimeout(() => setEditSaved(false), 2000)
+          }
+        } catch { /* ignore */ }
+        setEditBusy(false)
+      }
       return h(
         Section,
-        { title: '条目详情', desc: id, actions: h('button', { style: btn, onClick: onBack }, '← 返回列表') },
+        { title: '条目详情', desc: id, actions: [
+          h('button', { style: btn, onClick: onBack }, '← 返回列表'),
+          data?.entry?.deleted ? h('button', { style: btn, onClick: () => openKnowledgePage('entries', id, true) }, '定位已删除条目') : null,
+          data?.entry && !data.entry.deleted ? h('button', { style: btn, onClick: () => setEditOpen(!editOpen) }, editOpen ? '收起编辑' : '修改条目') : null,
+          editSaved ? h('span', { style: { ...muted, color: '#2e9a6a' } }, '已保存') : null,
+        ] },
         !data ? h(Empty, { text: '加载中…' }) : null,
         data?.entry
           ? h(
@@ -494,6 +586,27 @@ window.__ModuleLoader__.load({
               data.entry.deleted ? h('div', { style: { ...muted, color: '#c0392b' } }, '这个条目已删除；可在「已删除条目」里还原。') : null,
             )
           : h(Empty, { text: '条目不存在' }),
+        editOpen && data?.entry
+          ? h(
+              'div',
+              { style: card },
+              h('div', { style: { fontWeight: 600, fontSize: 14 } }, '修改条目'),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 } },
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                  h('label', { style: { ...muted, width: 60 } }, '标题'),
+                  h('input', { value: editTitle, onChange: (e) => setEditTitle(e.target.value), style: { ...input, flex: 1 } })),
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'flex-start' } },
+                  h('label', { style: { ...muted, width: 60, paddingTop: 10 } }, '正文'),
+                  h('textarea', { value: editBody, onChange: (e) => setEditBody(e.target.value), style: { ...input, flex: 1, minHeight: 120, fontFamily: 'inherit' } })),
+                h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                  h('label', { style: { ...muted, width: 60 } }, '标签'),
+                  h('input', { value: editTags, onChange: (e) => setEditTags(e.target.value), style: { ...input, flex: 1 } })),
+              ),
+              h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 10 } },
+                h('button', { style: btn, disabled: editBusy, onClick: () => setEditOpen(false) }, '取消'),
+                h('button', { style: btnPrimary, disabled: editBusy, onClick: doEditSave }, editBusy ? '保存中…' : '保存修改')),
+            )
+          : null,
         attachments.length
           ? h(
               'div',
@@ -545,6 +658,7 @@ window.__ModuleLoader__.load({
       const [q, setQ] = useState('')
       const [page, setPage] = useState(0)
       const [total, setTotal] = useState(0)
+      const [viewEntry, setViewEntry] = useState(null)
       const listRef = useRef(null)
       useEffect(() => {
         if (!flashId) return undefined
@@ -568,22 +682,29 @@ window.__ModuleLoader__.load({
           clearTimeout(timer)
         }
       }, [flashId])
-      const [filters, setFilters] = useState({ sessionId: '', tag: '', from: '', to: '', source: '', sensitivity: '', sort: 'relevance' })
+      const [filters, setFilters] = useState({ sessionId: '', tag: '', from: '', to: '', source: '', sensitivity: '', sort: 'created' })
       const [selected, setSelected] = useState([])
       const [confirmOpen, setConfirmOpen] = useState(false)
       const [groups, setGroups] = useState([])
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
+      const prevPageRef = useRef(0)
 
       const load = useCallback(async () => {
+        const preserveScroll = prevPageRef.current === page
+        const scrollPos = preserveScroll && listRef.current ? listRef.current.scrollTop : 0
+        prevPageRef.current = page
         setBusy(true)
         try {
           const params = new URLSearchParams({ q, ...filters, limit: String(ENTRIES_PAGE_SIZE + 1), offset: String(page * ENTRIES_PAGE_SIZE) })
           const data = await api(`search?${params.toString()}`)
           const raw = data.groups || []
-          const total = raw.reduce((n, g) => n + g.hits.length, 0)
+          // Filter out deleted entries: they are only visible in the trash page
+          const clean = raw.map((g) => ({ ...g, hits: g.hits.filter((h) => !h.deleted) }))
+            .filter((g) => g.hits.length)
+          const total = data.total ?? 0
           let remain = ENTRIES_PAGE_SIZE
-          const trimmed = raw
+          const trimmed = clean
             .map((g) => {
               const hits = g.hits.slice(0, Math.max(remain, 0))
               remain -= hits.length
@@ -591,12 +712,17 @@ window.__ModuleLoader__.load({
             })
             .filter((g) => g.hits.length)
           setGroups(trimmed)
-          setTotal(data.total ?? 0)
+          setTotal(total)
           setError('')
         } catch (e) {
           setError(String(e.message || e))
         } finally {
           setBusy(false)
+          if (preserveScroll) {
+            requestAnimationFrame(() => {
+              if (listRef.current) listRef.current.scrollTop = scrollPos
+            })
+          }
         }
       }, [q, filters, page])
 
@@ -615,6 +741,10 @@ window.__ModuleLoader__.load({
           if (!flashEntryRow(id)) openKnowledgePage('entries', id)
         }, 280)
       }
+      const removeOne = async (id, library) => {
+        await post('delete', { lib: library, ids: [id] })
+        load()
+      }
       const toggle = (id) => {
         setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
       }
@@ -632,6 +762,7 @@ window.__ModuleLoader__.load({
           { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
           h('input', { value: q, onChange: (e) => setQ(e.target.value), placeholder: '搜索知识…', style: { ...input, flex: '1 1 240px' } }),
           h('button', { style: btn, onClick: load }, busy ? '搜索中…' : '搜索'),
+          h('button', { style: btn, onClick: load }, '刷新'),
         ),
         h(
           'div',
@@ -640,7 +771,7 @@ window.__ModuleLoader__.load({
           h('label', { style: { ...muted, display: 'flex', gap: 6, alignItems: 'center' } }, '结束日期', h('input', { type: 'date', value: filters.to.slice(0, 10), onChange: (e) => setFilters({ ...filters, to: e.target.value ? `${e.target.value}T23:59:59.999Z` : '' }), style: { ...input, width: 140 } })),
           h('select', { value: filters.source, onChange: (e) => setFilters({ ...filters, source: e.target.value }), style: input }, [['', '全部来源'], ['agent', 'Agent 记录'], ['human', '人工添加'], ['subagent', '子 Agent']].map(([v, l]) => h('option', { key: v, value: v }, l))),
           h('select', { value: filters.sensitivity, onChange: (e) => setFilters({ ...filters, sensitivity: e.target.value }), style: input }, [['', '全部敏感态'], ['safe', '普通'], ['uncertain', '疑似'], ['sensitive', '敏感']].map(([v, l]) => h('option', { key: v, value: v }, l))),
-          h('select', { value: filters.sort, onChange: (e) => setFilters({ ...filters, sort: e.target.value }), style: input }, [['relevance', '相关度'], ['time', '时间']].map(([v, l]) => h('option', { key: v, value: v }, l))),
+          h('select', { value: filters.sort, onChange: (e) => setFilters({ ...filters, sort: e.target.value }), style: input }, [['created', '创建时间'], ['time', '修改时间'], ['relevance', '相关度']].map(([v, l]) => h('option', { key: v, value: v }, l))),
         ),
         h(
           BatchBar,
@@ -676,7 +807,8 @@ window.__ModuleLoader__.load({
                 onSelect: () => toggle(item.id),
                 onClassify: (to) => classifyRow(group.library, item.id, to),
                 onToggleSensitive: (to) => classifyRow(group.library, item.id, to),
-                onToggleSensitive: (to) => classifyRow(group.library, item.id, to),
+                onView: (e) => setViewEntry(e),
+                onDelete: (id, lib) => removeOne(id, lib),
               }),
             ),
           ),
@@ -687,7 +819,6 @@ window.__ModuleLoader__.load({
           open: confirmOpen,
           title: '删除知识',
           desc: `确认删除所选 ${selected.length} 条？删除后可在「已删除」还原。`,
-          seconds: 5,
           confirmLabel: '确认删除',
           onClose: () => setConfirmOpen(false),
           onConfirm: async () => {
@@ -695,6 +826,7 @@ window.__ModuleLoader__.load({
             await removeSelected(groups[0]?.library || 'dsh-main')
           },
         }),
+        viewEntry ? h(EntryViewModal, { library: viewEntry.library, id: viewEntry.id, onClose: () => setViewEntry(null) }) : null,
       )
     }
 
@@ -704,8 +836,9 @@ window.__ModuleLoader__.load({
       const [created, setCreated] = useState(null)
       const [updated, setUpdated] = useState([])
       const [states, setStates] = useState({})
-      useEffect(() => {
+      const reload = useCallback(() => {
         let alive = true
+        setCreated(null)
         Promise.all([
           api(`recent?since=${encodeURIComponent(since)}`),
           api(`recent-updated?since=${encodeURIComponent(since)}`),
@@ -724,6 +857,9 @@ window.__ModuleLoader__.load({
           alive = false
         }
       }, [])
+      useEffect(() => {
+        reload()
+      }, [reload])
       const badgeFor = (item, labelOverride) => {
         const value = states[item.id] || item.sensitivity
         if (labelOverride) return { label: labelOverride, bg: '#2f6fd0' }
@@ -733,7 +869,7 @@ window.__ModuleLoader__.load({
       }
       return h(
         Section,
-        { title: '新增记录', desc: '今天新增与更新；状态按写入时的快照显示，手动改分类不影响这里' },
+        { title: '新增记录', desc: '今天新增与更新；状态按写入时的快照显示，手动改分类不影响这里', actions: h('button', { style: btn, onClick: reload }, '刷新') },
         !created ? h(Empty, { text: '加载中…' }) : null,
         ...(created ?? []).map((group) =>
           h(
@@ -763,6 +899,7 @@ window.__ModuleLoader__.load({
     function UncertainPage({ onOpen, onJump }) {
       const { data, reload } = useApi('uncertain')
       const [selected, setSelected] = useState([])
+      const [viewEntry, setViewEntry] = useState(null)
       const doClassify = async (library, to) => {
         await post('classify', { lib: library, ids: selected, to })
         setSelected([])
@@ -796,6 +933,7 @@ window.__ModuleLoader__.load({
                 selected: selected.includes(item.id),
                 onSelect: () => toggle(item.id),
                 onOpen,
+                onView: (e) => setViewEntry(e),
               }),
             ),
           ),
@@ -803,15 +941,16 @@ window.__ModuleLoader__.load({
         data && !data.groups.length
           ? h('div', { style: card }, h('div', { style: muted }, '没有待归类的疑似记录；新记录会先出现在「新增记录」里。'))
           : null,
+        viewEntry ? h(EntryViewModal, { library: viewEntry.library, id: viewEntry.id, onClose: () => setViewEntry(null) }) : null,
       )
     }
 
     // ---------------------------------------------------------------- libs / connect
     function SessionKnowledgePage({ onOpen }) {
-      const { data } = useApi('session-knowledge')
+      const { data, reload } = useApi('session-knowledge')
       return h(
         Section,
-        { title: '本会话知识', desc: '本会话调用过或写入过的全部知识' },
+        { title: '本会话知识', desc: '本会话调用过或写入过的全部知识', actions: h('button', { style: btn, onClick: reload }, '刷新') },
         !data ? h(Empty, { text: '加载中…' }) : null,
         ...(data?.groups ?? []).map((group) =>
           h(
@@ -823,7 +962,7 @@ window.__ModuleLoader__.load({
                 key: item.id,
                 item,
                 library: group.library,
-                onOpen: () => openKnowledgePage('entries', item.id),
+                onOpen: () => openKnowledgePage('entries', item.id, !!item.deleted),
               }),
             ),
           ),
@@ -846,7 +985,7 @@ window.__ModuleLoader__.load({
             'div',
             { key: lib.library, style: card },
             h('div', { style: { fontWeight: 600 } }, lib.library),
-            h('div', { style: muted }, `条目 ${lib.total} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            h('div', { style: muted }, `总知识（不含已删除） ${lib.total} · 知识 ${lib.total} · 已删除 ${lib.tombstones || 0} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
             h('div', { style: muted }, lib.library === 'dsh-main' ? '主库；同步时备份到云端的 <前缀>main' : '同步时备份到云端的 <前缀><库名>'),
           ),
         ),
@@ -934,7 +1073,7 @@ window.__ModuleLoader__.load({
       }
       return h(
         Section,
-        { title: '云端库', desc: '一个地址就是一个云端库；同步时每个本地库会写进该账号下以 dshkb_ 开头的独立数据库', actions: h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', { style: btn, onClick: () => setQueueOpen(true) }, '队列'), h('button', { style: btnPrimary, disabled: syncing, onClick: manualSync }, syncing ? '同步中…' : '手动同步'), h('button', { style: btn, onClick: onConnect }, '添加连接')) },
+        { title: '云端库', desc: '一个地址就是一个云端库；同步时每个本地库会写进该账号下以 dshkb_ 开头的独立数据库', actions: h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, h('button', { style: btn, onClick: () => setQueueOpen(true) }, '队列'), h('button', { style: btnPrimary, disabled: syncing, onClick: manualSync }, syncing ? '同步中…' : '手动同步'), h('button', { style: btn, onClick: onConnect }, '添加连接'), h('button', { style: btn, onClick: loadConns }, '刷新')) },
         syncMsg ? h('div', { style: muted }, syncMsg) : null,
         h('div', { style: { ...muted, marginTop: 4 } }, `连接（${conns.length}）`),
         ...conns.map((conn) =>
@@ -1701,11 +1840,11 @@ window.__ModuleLoader__.load({
                 type: type === 'number' ? 'number' : 'text',
                 value: form[key] ?? '',
                 onChange: (e) => setField(key, type === 'number' ? Number(e.target.value) : e.target.value),
-                style: { ...input, width: 240 },
+                style: { ...input, width: '100%', minWidth: 180 },
               })
       return h(
         Section,
-        { title: '设置', desc: '全局配置；修改后保存，标注“重启生效”的需重启 DSH', actions: h('button', { style: btnPrimary, onClick: save }, saved ? '已保存' : '保存') },
+        { title: '设置', desc: '全局配置；修改后保存，标注“重启生效”的需重启 DSH', actions: h('div', { style: { display: 'flex', gap: 8 } }, h('button', { style: btn, onClick: () => fetch(`${API}/settings`).then((r) => r.json()).then((d) => setForm({ ...SETTINGS_DEFAULTS, ...(d.settings || {}) })).catch(() => {}) }, '刷新'), h('button', { style: btnPrimary, onClick: save }, saved ? '已保存' : '保存')) },
 
         h(
           SettingsGroup,
@@ -1775,7 +1914,6 @@ window.__ModuleLoader__.load({
           open: riskOpen,
           title: '允许云端 AI 读取敏感知识？',
           desc: '云端 AI 需要读取数据后才能为你总结，这会导致敏感数据发送到模型服务商，可能导致泄露；也不排除云端 AI 会以此作为训练语料。确认开启后，kb_search 将把敏感条目返回给模型。取消可随时点击。',
-          seconds: 10,
           confirmLabel: '确认开启',
           onClose: () => setRiskOpen(false),
           onConfirm: () => {
@@ -1787,7 +1925,6 @@ window.__ModuleLoader__.load({
           open: clearOpen,
           title: '清除全部数据',
           desc: '将删除所有知识、附件、修订、备份，以及设置项与外部连接配置，且不可恢复。',
-          seconds: 10,
           confirmLabel: '确认清除',
           onClose: () => setClearOpen(false),
           onConfirm: async () => {
@@ -1808,8 +1945,19 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function TrashPage() {
+    function TrashPage({ flashId, clearFlash }) {
       const { data, reload } = useApi('trash')
+      const [viewEntry, setViewEntry] = useState(null)
+      useEffect(() => {
+        if (!flashId) return undefined
+        let alive = true
+        const timer = setTimeout(() => {
+          if (!alive) return
+          flashEntryRow(flashId)
+          clearFlash?.()
+        }, 600)
+        return () => { alive = false; clearTimeout(timer) }
+      }, [flashId])
       return h(
         Section,
         { title: '已删除条目', desc: '墓碑永久保留，可一键还原并双向传播', actions: h('button', { style: btn, onClick: reload }, '刷新') },
@@ -1822,22 +1970,31 @@ window.__ModuleLoader__.load({
             ...group.items.map((item) =>
               h(
                 'div',
-                { key: item.id, style: { ...rowStyle(), cursor: 'default', flexDirection: 'row', alignItems: 'center', gap: 10 } },
-                h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600 } }, item.title || item.id), h('div', { style: muted }, String(item.deletedAt).slice(0, 19))),
-                h('button', { style: btn, onClick: async () => { await post('restore', { lib: group.library, ids: [item.id] }); reload() } }, '还原'),
+                { key: item.id, 'data-kb-id': item.id, style: { ...rowStyle(), cursor: 'default', flexDirection: 'row', alignItems: 'flex-start', gap: 10 } },
+                h('div', { style: { flex: 1, minWidth: 0 } },
+                  h('div', { style: { fontWeight: 600 } }, item.title || item.id),
+                  h('div', { style: muted }, String(item.deletedAt).slice(0, 19)),
+                  item.body ? h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12, color: 'inherit', marginTop: 4, lineHeight: '18px', maxHeight: '38px', overflow: 'hidden' } }, item.body) : null,
+                  item.tags ? h('div', { style: { ...muted, fontSize: 11 } }, `标签：${item.tags}`) : null,
+                ),
+                h('div', { style: { display: 'flex', gap: 6 } },
+                  h('button', { style: { ...btnPrimary, padding: '1px 10px', fontSize: 12, background: '#3a6ea5', color: '#fff' }, onClick: (e) => { e.stopPropagation(); setViewEntry({ library: group.library, id: item.id }) } }, '详情'),
+                  h('button', { style: btn, onClick: async () => { await post('restore', { lib: group.library, ids: [item.id] }); reload() } }, '还原'),
+                ),
               ),
             ),
           ),
         ),
         data && !data.groups.length ? h(Empty, { text: '没有已删除条目' }) : null,
+        viewEntry ? h(EntryViewModal, { library: viewEntry.library, id: viewEntry.id, onClose: () => setViewEntry(null) }) : null,
       )
     }
 
     function StatsPage() {
-      const { data } = useApi('state')
+      const { data, reload } = useApi('state')
       return h(
         Section,
-        { title: '统计', desc: '各库条数与体积、tier 与敏感分布、附件占用、修订数' },
+        { title: '统计', desc: '各库条数与体积、tier 与敏感分布、附件占用、修订数', actions: h('button', { style: btn, onClick: reload }, '刷新') },
         !data ? h(Empty, { text: '加载中…' }) : null,
         ...(data?.libraries ?? []).map((lib) =>
           h(
@@ -1967,7 +2124,7 @@ window.__ModuleLoader__.load({
       }, [])
       return h(
         Section,
-        { title: '教学文档', desc: '部署步骤 + 附件 / 同步设置 + 排障' },
+        { title: '教学文档', desc: '部署步骤 + 附件 / 同步设置 + 排障', actions: h('button', { style: btn, onClick: () => fetch(`${API}/deploy`).then((r) => (r.ok ? r.text() : '部署手册暂不可用')).then(setText).catch(() => setText('部署手册暂不可用')) }, '刷新') },
         h('div', { style: { display: 'flex', gap: 8 } }, h('a', { href: `${API}/deploy`, download: '部署手册.md', style: { ...btn, textDecoration: 'none', display: 'inline-block' } }, '下载部署手册')),
         h('div', { style: { ...card, overflow: 'auto' } }, text ? h(MarkdownView, { text }) : h('div', { style: muted }, '加载中…')),
       )
@@ -2093,7 +2250,7 @@ window.__ModuleLoader__.load({
                 style: { cursor: 'pointer', padding: '5px 6px', borderRadius: 6, display: 'flex', gap: 6, alignItems: 'center' },
                 onClick: () => {
                   setOpen(false)
-                  openKnowledgePage('entries', entry.id)
+                  openKnowledgePage('entries', entry.id, !!entry.deleted)
                 },
               },
               h('span', { style: { opacity: 0.6, flex: '0 0 auto' } }, '·'),
@@ -2265,7 +2422,7 @@ window.__ModuleLoader__.load({
                     .map((r) =>
                       h(
                         'div',
-                        { key: r.entry.id, className: 'kb-pop-item', style: { cursor: 'pointer', padding: '5px 6px', borderRadius: 6, display: 'flex', gap: 6, alignItems: 'center' }, onClick: () => { setOpen(false); openKnowledgePage('entries', r.entry.id) } },
+                        { key: r.entry.id, className: 'kb-pop-item', style: { cursor: 'pointer', padding: '5px 6px', borderRadius: 6, display: 'flex', gap: 6, alignItems: 'center' }, onClick: () => { setOpen(false); openKnowledgePage('entries', r.entry.id, !!r.entry.deleted) } },
                         h('span', { style: { flex: '0 0 auto', opacity: 0.6 } }, '·'),
                         h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.entry.title),
                       ),
@@ -2293,7 +2450,7 @@ window.__ModuleLoader__.load({
                 : { label: '新增', bg: '#2e9a6a' }
           return h(
             'div',
-            { key: entry.id, onClick: () => openKnowledgePage('entries', entry.id), style: { cursor: 'pointer', borderRadius: 6, padding: '4px 8px', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }, title: `${entry.title}（${library}）` },
+            { key: entry.id, onClick: () => openKnowledgePage('entries', entry.id, !!entry.deleted), style: { cursor: 'pointer', borderRadius: 6, padding: '4px 8px', background: 'transparent', display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }, title: `${entry.title}（${library}）` },
             h('span', { style: { flex: '0 0 auto', background: kind.bg, color: '#fff', borderRadius: 999, padding: '0 8px', fontSize: 11, fontWeight: 600, lineHeight: '18px' } }, kind.label),
             h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.title),
           )
@@ -2370,7 +2527,7 @@ window.__ModuleLoader__.load({
                 style: { cursor: 'pointer', padding: '5px 6px', borderRadius: 6, display: 'flex', gap: 6, alignItems: 'center' },
                   onClick: () => {
                     setOpen(false)
-                    openKnowledgePage('entries', item.id)
+                    openKnowledgePage('entries', item.id, !!item.deleted)
                   },
                 },
                 h('span', { style: { flex: '0 0 auto', opacity: 0.6 } }, '·'),
@@ -2438,7 +2595,7 @@ window.__ModuleLoader__.load({
       else if (active === 'libs') body = h(LocalLibsPage)
       else if (active === 'cloud') body = h(CloudLibsPage, { onConnect: () => setDetail({ type: 'connect' }), onEdit: (conn) => setDetail({ type: 'connect', connection: conn }) })
       else if (active === 'sync') body = h(SyncPage)
-      else if (active === 'trash') body = h(TrashPage)
+      else if (active === 'trash') body = h(TrashPage, { flashId, clearFlash: () => setFlashId('') })
       else if (active === 'settings') body = h(SettingsPage)
       else if (active === 'guide') body = h(GuidePage)
       else body = h(StatsPage)

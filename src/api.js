@@ -492,7 +492,7 @@ export function createApiHandler(getStore, options = {}) {
               const items = []
               for (const id of ids) {
                 const entry = store.getEntry(lib.name, id)
-                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt, deleted: !!entry.deleted })
               }
               if (items.length) groups.push({ library: lib.name, items })
             } catch {
@@ -780,6 +780,19 @@ export function createApiHandler(getStore, options = {}) {
           }
           return json(res, 200, { restored })
         }
+        if (path === 'modify') {
+          const id = body.id
+          if (!id) return json(res, 400, { error: '缺少条目 id' })
+          const out = await store.modifyEntry(body.lib, id, {
+            title: body.title,
+            body: body.body,
+            tags: body.tags,
+            tier: body.tier,
+            sensitivity: body.sensitivity,
+          })
+          if (!out.modified) return json(res, 404, { error: '条目不存在或已删除' })
+          return json(res, 200, { ok: true, modified: true, id })
+        }
         if (path === 'archive-preview') {
           const dataBase64 = String(body.dataBase64 || '')
           if (!dataBase64) return json(res, 200, { ok: false, error: '缺少文件内容' })
@@ -896,7 +909,7 @@ export function createApiHandler(getStore, options = {}) {
               const items = []
               for (const id of ids) {
                 const entry = store.getEntry(lib.name, id)
-                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt })
+                if (entry) items.push({ id: entry.id, title: entry.title, tags: entry.tags, sensitivity: entry.sensitivity, updatedAt: entry.updatedAt, deleted: !!entry.deleted })
               }
               if (items.length) groups.push({ library: lib.name, items })
             } catch {

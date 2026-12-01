@@ -382,7 +382,7 @@ export class KnowledgeStore {
 
   countSearch(library, { q = '', sessionId = '', tag = '', from = '', to = '', source = '', sensitivity = '' } = {}) {
     const db = this.#lib(library)
-    const where = ['1 = 1']
+    const where = ['k.deleted = 0']
     const params = []
     if (sessionId) { where.push('k.session_id = ?'); params.push(sessionId) }
     if (tag) { where.push('k.tags LIKE ?'); params.push(`%${tag}%`) }
@@ -407,32 +407,14 @@ export class KnowledgeStore {
 
   search(library, { q = '', sessionId = '', tag = '', from = '', to = '', source = '', sensitivity = '', sort = 'relevance', limit = 20, offset = 0 } = {}) {
     const db = this.#lib(library)
-    const where = ['1 = 1']
+    const where = ['k.deleted = 0']
     const params = []
-    if (sessionId) {
-      where.push('k.session_id = ?')
-      params.push(sessionId)
-    }
-    if (tag) {
-      where.push('k.tags LIKE ?')
-      params.push(`%${tag}%`)
-    }
-    if (from) {
-      where.push('k.updated_at >= ?')
-      params.push(from)
-    }
-    if (to) {
-      where.push('k.updated_at <= ?')
-      params.push(to)
-    }
-    if (source) {
-      where.push('k.source = ?')
-      params.push(source)
-    }
-    if (sensitivity) {
-      where.push('k.sensitivity = ?')
-      params.push(sensitivity)
-    }
+    if (sessionId) { where.push('k.session_id = ?'); params.push(sessionId) }
+    if (tag) { where.push('k.tags LIKE ?'); params.push(`%${tag}%`) }
+    if (from) { where.push('k.updated_at >= ?'); params.push(from) }
+    if (to) { where.push('k.updated_at <= ?'); params.push(to) }
+    if (source) { where.push('k.source = ?'); params.push(source) }
+    if (sensitivity) { where.push('k.sensitivity = ?'); params.push(sensitivity) }
 
     const cap = Math.min(Math.max(Number(limit) || 20, 1), 1000)
     const skip = Math.max(Number(offset) || 0, 0)
@@ -440,7 +422,31 @@ export class KnowledgeStore {
 
     if (term.length >= 3) {
       const escaped = term.replace(/"/g, '""')
-      const order = sort === 'time' ? 'k.updated_at DESC' : 'bm25(knowledge_fts)'
+      const order = sort === 'time' ? 'k.updated_at DESC' : sort === 'created' ? 'k.created_at DESC' : 'bm25(knowledge_fts)'
+
+      const ftsCount = db
+        .prepare(`SELECT COUNT(*) AS n FROM knowledge_fts JOIN knowledge k ON k.rowid = knowledge_fts.rowid WHERE knowledge_fts MATCH ? AND ${where.join(' AND ')}`)
+        .get(`"${escaped}"`, ...params)?.n ?? 0
+
+      const likeTerm = `%${term}%`
+      const likeCount = db
+        .prepare(`SELECT COUNT(*) AS n FROM knowledge k WHERE ${where.join(' AND ')} AND (k.title LIKE ? OR k.body LIKE ? OR k.tags LIKE ?)`)
+        .get(likeTerm, likeTerm, likeTerm)?.n ?? 0
+
+      if (ftsCount < likeCount) {
+        const likeOrder = sort === 'time' ? 'k.updated_at DESC' : sort === 'created' ? 'k.created_at DESC' : 'k.updated_at DESC'
+        const rows = db
+          .prepare(
+            `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
+                    k.deleted AS deleted, k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
+             FROM knowledge k
+             WHERE ${where.join(' AND ')} AND (k.title LIKE ? OR k.body LIKE ? OR k.tags LIKE ?)
+             ORDER BY ${likeOrder} LIMIT ? OFFSET ?`,
+          )
+          .all(likeTerm, likeTerm, likeTerm, cap, skip)
+        return rows
+      }
+
       const rows = db
         .prepare(
           `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
@@ -455,13 +461,14 @@ export class KnowledgeStore {
     }
 
     const like = `%${term}%`
+    const likeOrder = sort === 'time' ? 'k.updated_at DESC' : sort === 'created' ? 'k.created_at DESC' : 'k.updated_at DESC'
     const rows = db
       .prepare(
         `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
                 k.deleted AS deleted, k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet
          FROM knowledge k
          WHERE ${where.join(' AND ')} ${term ? 'AND (k.title LIKE ? OR k.body LIKE ? OR k.tags LIKE ?)' : ''}
-         ORDER BY k.updated_at DESC LIMIT ? OFFSET ?`,
+         ORDER BY ${likeOrder} LIMIT ? OFFSET ?`,
       )
       .all(...params, ...(term ? [like, like, like] : []), cap, skip)
     return rows
@@ -536,7 +543,7 @@ export class KnowledgeStore {
     const db = this.#lib(library)
     return db
       .prepare(
-        `SELECT t.id, t.deleted_at AS deletedAt, t.deleted_by AS deletedBy, k.title
+        `SELECT t.id, t.deleted_at AS deletedAt, t.deleted_by AS deletedBy, k.title, k.body, k.tags
          FROM tombstones t LEFT JOIN knowledge k ON k.id = t.id ORDER BY t.deleted_at DESC`,
       )
       .all()
