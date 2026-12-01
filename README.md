@@ -42,6 +42,10 @@ https://gitee.com/memuze/dsh-knowledge-manager.git
 
 （GitHub 用户填 `github:MEMUZE80020/dsh-knowledge-manager`。）
 
+也可以在 DSH 插件市场的「发现」页里装：**管理索引源…** 添加
+`https://gitee.com/memuze/dsh-knowledge-manager/raw/main/market-index.json`，
+然后搜索「知识管理」。详见 [docs/MARKET.md](docs/MARKET.md)。
+
 重启 DSH 后，侧栏出现「知识管理」，同时注册 `kb_search` / `kb_record` / `kb_catalog` 等工具。
 
 ## 手动安装（ZIP）
