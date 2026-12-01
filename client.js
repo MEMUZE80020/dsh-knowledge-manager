@@ -5,8 +5,37 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useCallback, useRef } = React
 
+    // Responsive hook — measures the container itself, so the same component
+    // adapts whether it renders on the main page or inside the right sidebar.
+    function useResponsive() {
+      const ref = useRef(null)
+      const [w, setW] = useState(typeof window !== 'undefined' ? Math.max(0, window.innerWidth - 208) : 1400)
+      useEffect(() => {
+        if (typeof window === 'undefined') return undefined
+        const measure = () => {
+          const el = ref.current
+          const width = el && el.clientWidth ? el.clientWidth : Math.max(0, window.innerWidth - 208)
+          setW((prev) => (Math.abs(prev - width) < 2 ? prev : width))
+        }
+        measure()
+        let ro = null
+        if (typeof ResizeObserver !== 'undefined') {
+          ro = new ResizeObserver(measure)
+          if (ref.current) ro.observe(ref.current)
+        }
+        window.addEventListener('resize', measure)
+        return () => {
+          window.removeEventListener('resize', measure)
+          if (ro) ro.disconnect()
+        }
+      }, [])
+      const isMobile = w < 640
+      const isTablet = w < 1024 && !isMobile
+      return { ref, w, isMobile, isTablet }
+    }
+
     const PANEL_ID = 'dsh-knowledge-manager'
-    let KB_VERSION = '0.3.6'
+    let KB_VERSION = '0.3.7'
     const API = `${(typeof window !== 'undefined' && window.__KB_API_BASE__) || ''}/kb-api`
 
     let pendingSection = ''
@@ -428,59 +457,114 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------- entries
-    function EntryRow({ item, library, onOpen, selected, onSelect, background, highlight, onClassify, onToggleSensitive, badge, onView, onDelete }) {
+    function EntryRow({ item, library, onOpen, selected, onSelect, background, highlight, onClassify, onToggleSensitive, badge, onView, onDelete, isMobile }) {
       return h(
         'div',
         { 'data-kb-id': item.id, style: rowStyle(background), onClick: () => (selected !== undefined ? onSelect(item.id) : onOpen({ library, id: item.id })) },
-        h('div', { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
-          h('div', { style: { flex: 1, minWidth: 0 } },
-            h(
+        isMobile
+          ? h(
               'div',
-              { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-              selected !== undefined
-                ? h('input', {
-                    type: 'checkbox',
-                    checked: selected,
-                    onClick: (e) => e.stopPropagation(),
-                    onChange: () => onSelect(item.id),
-                  })
+              { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h(
+                'div',
+                { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                selected !== undefined
+                  ? h('input', {
+                      type: 'checkbox',
+                      checked: selected,
+                      onClick: (e) => e.stopPropagation(),
+                      onChange: () => onSelect(item.id),
+                    })
+                  : null,
+                h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
+                item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
+                item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
+              ),
+              h('div', { style: { ...muted, fontSize: 11 } }, String(item.updatedAt || '').slice(0, 19)),
+              h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12, color: 'inherit', marginTop: 2, lineHeight: '18px', maxHeight: '36px', overflow: 'hidden' } }, item.snippet || ''),
+              item.tags ? h('div', { style: { ...muted, fontSize: 11 } }, `标签：${item.tags}`) : null,
+              (onDelete || onView || onToggleSensitive || (item.sensitivity === 'uncertain' && onClassify))
+                ? h(
+                    'div',
+                    { style: { display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' } },
+                    onToggleSensitive
+                      ? h('button', {
+                          style: { ...btn, padding: '4px 10px', fontSize: 12 },
+                          onClick: (e) => { e.stopPropagation(); onToggleSensitive(item.sensitivity === 'sensitive' ? 'safe' : 'sensitive') },
+                        }, item.sensitivity === 'sensitive' ? '设为普通' : '设为敏感')
+                      : null,
+                    onDelete ? h('button', { style: { ...btn, padding: '4px 10px', fontSize: 12, color: '#c0392b' }, onClick: (e) => { e.stopPropagation(); onDelete(item.id, library) } }, '删除') : null,
+                    onView ? h('button', { style: { ...btnPrimary, padding: '4px 10px', fontSize: 12, background: '#3a6ea5', color: '#fff' }, onClick: (e) => { e.stopPropagation(); onView({ library, id: item.id }) } }, '详情') : null,
+                    item.sensitivity === 'uncertain' && onClassify
+                      ? h(
+                          'span',
+                          { style: { display: 'flex', gap: 4 } },
+                          h(
+                            'button',
+                            { style: { ...btn, padding: '4px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('safe') } },
+                            '通过',
+                          ),
+                          h(
+                            'button',
+                            { style: { ...btn, padding: '4px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('sensitive') } },
+                            '设为敏感',
+                          ),
+                        )
+                      : null,
+                  )
                 : null,
-              h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
-              item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
-              item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
-              chip(library),
-            ),
-            h('div', { style: { ...muted, fontSize: 11 } }, String(item.updatedAt || '').slice(0, 19)),
-            h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12, color: 'inherit', marginTop: 4, lineHeight: '18px', maxHeight: '38px', overflow: 'hidden' } }, item.snippet || ''),
-            item.tags ? h('div', { style: { ...muted, fontSize: 11 } }, `标签：${item.tags}`) : null,
-            item.sensitivity === 'uncertain' && onClassify
-              ? h(
+            )
+          : h(
+              'div',
+              { style: { display: 'flex', gap: 10, alignItems: 'flex-start' } },
+              h('div', { style: { flex: 1, minWidth: 0 } },
+                h(
                   'div',
-                  { style: { display: 'flex', gap: 6, marginTop: 2 } },
-                  h(
-                    'button',
-                    { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('safe') } },
-                    '通过',
-                  ),
-                  h(
-                    'button',
-                    { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('sensitive') } },
-                    '设为敏感',
-                  ),
-                )
-              : null,
-          ),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            onToggleSensitive
-              ? h('button', {
-                  style: { ...btn, padding: '1px 8px', fontSize: 12 },
-                  onClick: (e) => { e.stopPropagation(); onToggleSensitive(item.sensitivity === 'sensitive' ? 'safe' : 'sensitive') },
-                }, item.sensitivity === 'sensitive' ? '设为普通' : '设为敏感')
-              : null,
-            onDelete ? h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12, color: '#c0392b' }, onClick: (e) => { e.stopPropagation(); onDelete(item.id, library) } }, '删除') : null,
-            onView ? h('button', { style: { ...btnPrimary, padding: '1px 8px', fontSize: 12, background: '#3a6ea5', color: '#fff' }, onClick: (e) => { e.stopPropagation(); onView({ library, id: item.id }) } }, '详情') : null,
-          ),
-        ),
+                  { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                  selected !== undefined
+                    ? h('input', {
+                        type: 'checkbox',
+                        checked: selected,
+                        onClick: (e) => e.stopPropagation(),
+                        onChange: () => onSelect(item.id),
+                      })
+                    : null,
+                  h('div', { style: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title || '(无标题)'),
+                  item.deleted ? h('span', { style: { background: '#8a8a8a', color: '#fff', borderRadius: 6, padding: '0 6px', fontSize: 11, lineHeight: '18px' } }, '已删除') : null,
+                  item.sensitivity === 'sensitive' ? sensitiveChip() : item.sensitivity === 'uncertain' ? warnChip() : null,
+                  chip(library),
+                ),
+                h('div', { style: { ...muted, fontSize: 11 } }, String(item.updatedAt || '').slice(0, 19)),
+                h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12, color: 'inherit', marginTop: 4, lineHeight: '18px', maxHeight: '38px', overflow: 'hidden' } }, item.snippet || ''),
+                item.tags ? h('div', { style: { ...muted, fontSize: 11 } }, `标签：${item.tags}`) : null,
+                item.sensitivity === 'uncertain' && onClassify
+                  ? h(
+                      'div',
+                      { style: { display: 'flex', gap: 6, marginTop: 2 } },
+                      h(
+                        'button',
+                        { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('safe') } },
+                        '通过',
+                      ),
+                      h(
+                        'button',
+                        { style: { ...btn, padding: '1px 10px', fontSize: 12 }, onClick: (e) => { e.stopPropagation(); onClassify('sensitive') } },
+                        '设为敏感',
+                      ),
+                    )
+                  : null,
+              ),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                onToggleSensitive
+                  ? h('button', {
+                      style: { ...btn, padding: '1px 8px', fontSize: 12 },
+                      onClick: (e) => { e.stopPropagation(); onToggleSensitive(item.sensitivity === 'sensitive' ? 'safe' : 'sensitive') },
+                    }, item.sensitivity === 'sensitive' ? '设为普通' : '设为敏感')
+                  : null,
+                onDelete ? h('button', { style: { ...btn, padding: '1px 8px', fontSize: 12, color: '#c0392b' }, onClick: (e) => { e.stopPropagation(); onDelete(item.id, library) } }, '删除') : null,
+                onView ? h('button', { style: { ...btnPrimary, padding: '1px 8px', fontSize: 12, background: '#3a6ea5', color: '#fff' }, onClick: (e) => { e.stopPropagation(); onView({ library, id: item.id }) } }, '详情') : null,
+              ),
+            ),
       )
     }
 
@@ -985,7 +1069,7 @@ window.__ModuleLoader__.load({
             'div',
             { key: lib.library, style: card },
             h('div', { style: { fontWeight: 600 } }, lib.library),
-            h('div', { style: muted }, `总知识（不含已删除） ${lib.total} · 知识 ${lib.total} · 已删除 ${lib.tombstones || 0} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
+            h('div', { style: muted }, `总知识（不含已删除） ${lib.total} · 普通知识 ${(lib.bySensitivity.find((r) => r.sensitivity === 'safe') || {}).n || 0} · 敏感 ${(lib.bySensitivity.find((r) => r.sensitivity === 'sensitive') || {}).n || 0} · 疑似 ${(lib.bySensitivity.find((r) => r.sensitivity === 'uncertain') || {}).n || 0} · 已删除 ${lib.tombstones || 0} · 修订 ${lib.revisions} · 附件 ${lib.attachments.bytes} B`),
             h('div', { style: muted }, lib.library === 'dsh-main' ? '主库；同步时备份到云端的 <前缀>main' : '同步时备份到云端的 <前缀><库名>'),
           ),
         ),
@@ -2124,8 +2208,14 @@ window.__ModuleLoader__.load({
       }, [])
       return h(
         Section,
-        { title: '教学文档', desc: '部署步骤 + 附件 / 同步设置 + 排障', actions: h('button', { style: btn, onClick: () => fetch(`${API}/deploy`).then((r) => (r.ok ? r.text() : '部署手册暂不可用')).then(setText).catch(() => setText('部署手册暂不可用')) }, '刷新') },
-        h('div', { style: { display: 'flex', gap: 8 } }, h('a', { href: `${API}/deploy`, download: '部署手册.md', style: { ...btn, textDecoration: 'none', display: 'inline-block' } }, '下载部署手册')),
+        {
+          title: '教学文档',
+          desc: '部署步骤 + 附件 / 同步设置 + 排障',
+          actions: [
+            h('a', { key: 'dl', href: `${API}/deploy`, download: '部署手册.md', style: { ...btn, textDecoration: 'none', display: 'inline-block' } }, '下载部署手册'),
+            h('button', { key: 'refresh', style: btn, onClick: () => fetch(`${API}/deploy`).then((r) => (r.ok ? r.text() : '部署手册暂不可用')).then(setText).catch(() => setText('部署手册暂不可用')) }, '刷新'),
+          ],
+        },
         h('div', { style: { ...card, overflow: 'auto' } }, text ? h(MarkdownView, { text }) : h('div', { style: muted }, '加载中…')),
       )
     }
@@ -2550,8 +2640,45 @@ window.__ModuleLoader__.load({
       return 0
     }
 
-    function KnowledgePage() {
+    function KnowledgePage(props) {
+      const measured = useResponsive()
+      const ref = measured.ref
+      // The right sidebar is always cramped, whatever the window width says.
+      const isMobile = props?.forceMobile ? true : measured.isMobile
+      const isTablet = props?.forceMobile ? false : measured.isTablet
+      const w = measured.w
       const [active, setActive] = useState(pendingSection || 'entries')
+      // Responsive styles
+      const rShell = isMobile
+        ? { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, fontSize: 13, lineHeight: 1.5 }
+        : { display: 'flex', height: '100%', minHeight: 0, fontSize: 13, lineHeight: 1.5 }
+      const rNav = isMobile
+        ? {
+            display: 'flex',
+            flexDirection: 'row',
+            gap: 4,
+            overflowX: 'auto',
+            overflowY: 'hidden',
+            padding: '8px 10px',
+            borderBottom: hair,
+            background: 'Canvas',
+            boxSizing: 'border-box',
+          }
+        : {
+            width: 208,
+            flex: '0 0 208px',
+            borderRight: hair,
+            padding: '18px 10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+            overflow: 'auto',
+            boxSizing: 'border-box',
+          }
+      const rContent = isMobile
+        ? { flex: 1, minWidth: 0, padding: '0 10px', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box', background: 'Canvas' }
+        : { flex: 1, minWidth: 0, padding: '0 24px', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box', background: 'Canvas' }
+      const rBody = { paddingTop: isMobile ? 12 : 20, paddingBottom: isMobile ? 12 : 20, boxSizing: 'border-box' }
       const [update, setUpdate] = useState(cachedUpdate)
       const [updateOpen, setUpdateOpen] = useState(false)
       const [updateBusy, setUpdateBusy] = useState(false)
@@ -2589,9 +2716,9 @@ window.__ModuleLoader__.load({
       let body
       if (detail?.type === 'entry') body = h(EntryDetail, { library: detail.library, id: detail.id, onBack: back })
       else if (detail?.type === 'connect') body = h(ConnectPage, { onBack: () => setDetail(null), initial: detail.connection })
-      else if (active === 'entries') body = h(EntriesPage, { onOpen: open, flashId, clearFlash: () => setFlashId('') })
-      else if (active === 'added') body = h(AddedPage, { onOpen: open })
-      else if (active === 'uncertain') body = h(UncertainPage, { onOpen: open, onJump: (section) => { setDetail(null); setActive(section) } })
+      else if (active === 'entries') body = h(EntriesPage, { onOpen: open, flashId, clearFlash: () => setFlashId(''), isMobile })
+      else if (active === 'added') body = h(AddedPage, { onOpen: open, isMobile })
+      else if (active === 'uncertain') body = h(UncertainPage, { onOpen: open, onJump: (section) => { setDetail(null); setActive(section) }, isMobile })
       else if (active === 'libs') body = h(LocalLibsPage)
       else if (active === 'cloud') body = h(CloudLibsPage, { onConnect: () => setDetail({ type: 'connect' }), onEdit: (conn) => setDetail({ type: 'connect', connection: conn }) })
       else if (active === 'sync') body = h(SyncPage)
@@ -2602,66 +2729,106 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { style: shell },
+        { style: rShell, ref },
         h(
           'div',
-          { style: nav },
-          h(
-            'div',
-            {
-              style: { fontSize: 15, fontWeight: 600, padding: '0 8px 4px', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' },
-              title: update?.hasNew ? `发现新版本 ${update.latest}，点击查看` : '点击检查更新',
-              onClick: async () => {
-                const fresh = await checkUpdateGlobal(true)
-                if (fresh) setUpdate(fresh)
-                if (fresh?.hasNew) setUpdateOpen(true)
-              },
-            },
-            h('span', null, `知识管理 v${update?.current || KB_VERSION}`),
-            update?.hasNew
-              ? h(
-                  'span',
-                  {
-                    className: 'kb-update-badge',
-                    style: { background: '#c0392b', color: '#fff', borderRadius: 6, padding: '0 7px', fontSize: 11, fontWeight: 600, lineHeight: '18px', display: 'inline-block' },
+          { style: rNav },
+          isMobile ? h(
+                'div',
+                { style: { display: 'flex', gap: 4, overflowX: 'auto', overflowY: 'hidden', paddingBottom: 2 } },
+                [
+                  ...NAV.flatMap((g) => g.items).map((item) =>
+                    h(
+                      'button',
+                      {
+                        key: item.key,
+                        style: {
+                          padding: '4px 10px',
+                          borderRadius: 6,
+                          border: 'none',
+                          background: active === item.key && !detail ? strong : 'transparent',
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          fontSize: 12,
+                          whiteSpace: 'nowrap',
+                        },
+                        onClick: () => { setDetail(null); setActive(item.key) },
+                        title: item.hint,
+                      },
+                      item.label,
+                    ),
+                  ),
+                ],
+              ) : h(
+                'div',
+                {
+                  style: { fontSize: 15, fontWeight: 600, padding: '0 8px 4px', display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' },
+                  title: update?.hasNew ? `发现新版本 ${update.latest}，点击查看` : '点击检查更新',
+                  onClick: async () => {
+                    const fresh = await checkUpdateGlobal(true)
+                    if (fresh) setUpdate(fresh)
+                    if (fresh?.hasNew) setUpdateOpen(true)
                   },
-                  '更新',
-                )
-              : null,
-          ),
-          ...NAV.map((group) =>
-            h(
-              'div',
-              { key: group.group, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
-              h('div', { style: { ...muted, padding: '0 8px' } }, group.group),
-              ...group.items.map((item) =>
-                h(
-                  'button',
-                  {
-                    key: item.key,
-                    style: navItem(active === item.key && !detail),
-                    onClick: () => {
-                      setDetail(null)
-                      setActive(item.key)
-                    },
-                    title: item.hint,
-                  },
-                  h('span', null, item.label),
-                  h('span', { style: muted }, item.hint),
-                ),
+                },
+                [
+                  h('span', null, `知识管理 v${update?.current || KB_VERSION}`),
+                  update?.hasNew
+                    ? h(
+                        'span',
+                        {
+                          className: 'kb-update-badge',
+                          style: { background: '#c0392b', color: '#fff', borderRadius: 6, padding: '0 7px', fontSize: 11, fontWeight: 600, lineHeight: '18px', display: 'inline-block' },
+                        },
+                        '更新',
+                      )
+                    : null,
+                ],
+              ),
+          !isMobile ? [
+            ...NAV.map((group) =>
+              h(
+                'div',
+                { key: group.group, style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                h('div', { style: { ...muted, padding: '0 8px' } }, group.group),
+                [
+                  ...group.items.map((item) =>
+                    h(
+                      'button',
+                      {
+                        key: item.key,
+                        style: navItem(active === item.key && !detail),
+                        onClick: () => {
+                          setDetail(null)
+                          setActive(item.key)
+                        },
+                        title: item.hint,
+                      },
+                      h('span', null, item.label),
+                      h('span', { style: muted }, item.hint),
+                    ),
+                  ),
+                ],
               ),
             ),
+          ] : null,
+        ),
+        h(
+          'div',
+          { style: rContent },
+          h(
+            'div',
+            { style: rBody },
+            updateReady
+              ? h(
+                  'div',
+                  { style: { margin: '0 0 12px', padding: '10px 12px', borderRadius: 8, background: '#c0392b', color: '#fff', fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 } },
+                  h('span', null, `更新已下载（${update?.latest || ''}），请重启 DSH 后生效`),
+                  h('button', { style: { ...btn, background: '#fff', color: '#c0392b' }, onClick: () => setUpdateReady(false) }, '知道了'),
+                )
+              : null,
+            body,
           ),
         ),
-        updateReady
-          ? h(
-              'div',
-              { style: { margin: '0 12px 8px', padding: '10px 12px', borderRadius: 8, background: '#c0392b', color: '#fff', fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 } },
-              h('span', null, `更新已下载（${update?.latest || ''}），请重启 DSH 后生效`),
-              h('button', { style: { ...btn, background: '#fff', color: '#c0392b' }, onClick: () => setUpdateReady(false) }, '知道了'),
-            )
-          : null,
-        h('div', { style: content }, body),
         updateOpen
           ? h(
               'div',
@@ -2758,7 +2925,10 @@ window.__ModuleLoader__.load({
             }),
           )
           ctx.slots.inject('sidebar.right.pane.tab', () =>
-            ctx.slots.register({ name: 'sidebar.right.pane.tab', key: PANEL_ID }, KnowledgePage),
+            ctx.slots.register(
+              { name: 'sidebar.right.pane.tab', key: PANEL_ID },
+              (props) => h(KnowledgePage, { ...props, forceMobile: true }),
+            ),
           )
         } catch (error) {
           console.error('[dsh-knowledge-manager] right tab failed:', error)

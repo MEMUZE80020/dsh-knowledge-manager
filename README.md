@@ -31,7 +31,7 @@ github:MEMUZE80020/dsh-knowledge-manager
 
 ## 手动安装（ZIP）
 
-1. 下载 [dsh-knowledge-manager-0.3.5.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.5/dsh-knowledge-manager-0.3.5.tgz)
+1. 下载 [dsh-knowledge-manager-0.3.7.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.7/dsh-knowledge-manager-0.3.7.tgz)
 2. 解压到一个目录（`tar -xzf`，无需构建）
 3. DSH「插件 → 添加插件」选择解压目录；或 `dsh plugin --profile web add <解压目录绝对路径>`
 4. 重启 DSH 生效
@@ -79,7 +79,7 @@ github:MEMUZE80020/dsh-knowledge-manager
 - ⚠️ **上传到远程库（本地 → 云端推送）**：代码已实现，但**未经多设备并发、冲突、断网重试的完整人工验证**；遇到问题请反馈。
 - ⚠️ 附件只能由 Agent 在记录时附带，界面不提供上传入口（按设计：条目不开放用户手动添加附件）
 - ⚠️ macOS / Linux 未实测（当前仅在 Windows + DSH 桌面端验证）
-- 📱 **移动端适配**：下一版本将推出更适合手机移动端的界面
+- ✅ **移动端适配**：窗口收窄或开在右侧侧边栏时自动切单列布局（顶部横向导航、按钮置底）
 - ~~⚠️ 深色主题个别颜色、窄窗口布局尚未打磨~~（**暂时不做**）
 - ~~⚠️ 英文界面与英文文档未完整翻译~~（**暂时不做**）
 - ~~⚠️ npm 发布未完成（当前仅 GitHub 安装）~~（**暂时不做**）
