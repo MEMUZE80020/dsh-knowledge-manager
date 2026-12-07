@@ -1092,9 +1092,14 @@ export class KnowledgeStore {
     return out
   }
 
+  /**
+   * Rows this machine's agent wrote after `sinceIso`. Pulled rows keep the
+   * remote `created_at`, which is usually recent, so without the created_by
+   * guard the next turn would claim them as knowledge created in that turn.
+   */
   idsCreatedSince(library, sinceIso) {
     return this.#lib(library)
-      .prepare('SELECT id FROM knowledge WHERE created_at >= ? AND deleted = 0')
+      .prepare("SELECT id FROM knowledge WHERE created_at >= ? AND deleted = 0 AND created_by = 'agent'")
       .all(sinceIso)
       .map((row) => row.id)
   }
@@ -1184,10 +1189,12 @@ export class KnowledgeStore {
         const stamp = now()
         const remoteAt = String(remote.operatedAt ?? remote.updatedAt ?? '')
         if (!local) {
+          // created_by='remote' keeps pulled rows out of the "new in this turn"
+          // set: they keep the remote created_at, which is usually recent.
           db.prepare(
             `INSERT OR REPLACE INTO knowledge(id, title, body, tags, tier, sensitivity, syncable, version,
-               hash, created_at, updated_at, operated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+               hash, created_at, updated_at, operated_at, created_by)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'remote')`,
           ).run(
             remote.id,
             remote.title ?? '',
@@ -1344,8 +1351,8 @@ export class KnowledgeStore {
         }
         db.prepare(
           `INSERT OR REPLACE INTO knowledge(id, title, body, tags, tier, sensitivity, syncable, version, hash,
-             created_at, updated_at, operated_at, deleted, source, session_id, turn_id, flagged_modified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             created_at, updated_at, operated_at, deleted, source, session_id, turn_id, flagged_modified, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'import')`,
         ).run(
           entry.id,
           entry.title ?? '',
