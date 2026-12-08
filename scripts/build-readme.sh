@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-GITEE_BASE="https://gitee.com/memuze/dsh-knowledge-manager/releases/download/v0.3.7"
+GITEE_BASE="https://gitee.com/memuze/dsh-knowledge-manager/releases/download/v0.3.8"
 
 # 源模板里图片一律写相对路径
 TEMPLATE="README.md"
