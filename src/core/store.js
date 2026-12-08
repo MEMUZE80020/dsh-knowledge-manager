@@ -18,6 +18,35 @@ import {
 
 const MAX_BODY = 32 * 1024
 
+/** Matches one keyword against the three searchable columns. */
+const TITLE_BODY_TAGS_LIKE = '(k.title LIKE ? OR k.body LIKE ? OR k.tags LIKE ?)'
+
+/** LIKE arguments for one keyword, matching the three columns above. */
+function likeParams(token) {
+  const like = `%${token}%`
+  return [like, like, like]
+}
+
+/**
+ * Split a query into keywords. Agents pass a whole question as `query`, so
+ * the spaces and punctuation between Chinese terms have to become separate
+ * keywords — a single quoted phrase matches nothing unless the words happen
+ * to be adjacent. Single CJK characters carry no signal on their own and are
+ * dropped from a multi-keyword query.
+ */
+export function queryTokens(term) {
+  const raw = String(term ?? '').trim()
+  const parts = raw
+    .split(/[\s,，、;；|/\\]+/)
+    .map((part) => part.replace(/^["'“”‘’()（）[\]{}]+|["'“”‘’()（）[\]{}]+$/g, '').trim())
+    .filter(Boolean)
+  const tokens = parts.filter((part) => (parts.length > 1 ? part.length > 1 : true))
+  // "a b c" filters down to nothing; searching the raw text beats listing
+  // every entry as a match.
+  if (!tokens.length) return raw ? [raw] : []
+  return Array.from(new Set(tokens)).slice(0, 8)
+}
+
 function now() {
   return new Date().toISOString()
 }
@@ -390,8 +419,18 @@ export class KnowledgeStore {
     if (to) { where.push('k.updated_at <= ?'); params.push(to) }
     if (source) { where.push('k.source = ?'); params.push(source) }
     if (sensitivity) { where.push('k.sensitivity = ?'); params.push(sensitivity) }
-    const term = String(q).trim()
+    const tokens = queryTokens(q)
+    const term = tokens[0] ?? ''
     try {
+      // Several keywords mean "any of them", ranked in search(): a single
+      // quoted phrase made a multi-keyword question return nothing.
+      if (tokens.length > 1) {
+        const clause = tokens.map(() => TITLE_BODY_TAGS_LIKE).join(' OR ')
+        const row = db
+          .prepare(`SELECT COUNT(*) AS n FROM knowledge k WHERE ${where.join(' AND ')} AND (${clause})`)
+          .get(...params, ...tokens.flatMap(likeParams))
+        return row?.n ?? 0
+      }
       if (term.length >= 3) {
         const escaped = term.replace(/"/g, '""')
         const row = db.prepare(`SELECT COUNT(*) AS n FROM knowledge_fts JOIN knowledge k ON k.rowid = knowledge_fts.rowid WHERE knowledge_fts MATCH ? AND ${where.join(' AND ')}`).get(`"${escaped}"`, ...params)
@@ -418,7 +457,35 @@ export class KnowledgeStore {
 
     const cap = Math.min(Math.max(Number(limit) || 20, 1), 1000)
     const skip = Math.max(Number(offset) || 0, 0)
-    const term = String(q).trim()
+    const tokens = queryTokens(q)
+    const term = tokens[0] ?? ''
+
+    // Multi-keyword queries match entries containing any keyword, ranked by
+    // how many distinct keywords they cover. Treating the whole question as
+    // one quoted phrase is why "华沿 TCP 协议 机械臂 连接 图漾 相机 标定"
+    // came back empty while each word on its own did match.
+    if (tokens.length > 1) {
+      const clause = tokens.map(() => TITLE_BODY_TAGS_LIKE).join(' OR ')
+      const hitExpr = tokens
+        .map(() => `(CASE WHEN (${TITLE_BODY_TAGS_LIKE}) THEN 1 ELSE 0 END)`)
+        .join(' + ')
+      // Placeholders bind in statement order: the score expression sits in
+      // the SELECT list, so its arguments come before the WHERE ones.
+      const scoreParams = tokens.flatMap(likeParams)
+      const clauseParams = tokens.flatMap(likeParams)
+      const order = sort === 'time' ? 'k.updated_at DESC' : sort === 'created' ? 'k.created_at DESC' : 'score DESC, k.updated_at DESC'
+      const rows = db
+        .prepare(
+          `SELECT k.id, k.title, k.tags, k.tier, k.sensitivity, k.source, k.session_id AS sessionId,
+                  k.deleted AS deleted, k.updated_at AS updatedAt, substr(k.body, 1, 280) AS snippet,
+                  ${hitExpr} AS score
+           FROM knowledge k
+           WHERE ${where.join(' AND ')} AND (${clause})
+           ORDER BY ${order} LIMIT ? OFFSET ?`,
+        )
+        .all(...scoreParams, ...params, ...clauseParams, cap, skip)
+      return rows.map(({ score, ...row }) => ({ ...row, score }))
+    }
 
     if (term.length >= 3) {
       const escaped = term.replace(/"/g, '""')

@@ -1,5 +1,6 @@
 import { basename } from 'node:path'
 import { classifySensitivity, sensitivityForSync } from './sensitivity.js'
+import { queryTokens } from './core/store.js'
 
 // Knowledge handed to the model through kb_search during the current turn.
 const citedLog = []
@@ -148,9 +149,16 @@ export function registerKnowledgeTools(ctx, getStore) {
               // an unopened or removed library must not fail the whole search
             }
           }
+          const total = groups.reduce((sum, group) => sum + group.hits.length, 0)
+          const base = {
+            query: args.query,
+            keywords: queryTokens(args.query),
+            groups,
+            ...(total ? {} : { note: '没有命中：关键词已按空格与标点拆开逐个匹配，可以换更具体的词再试' }),
+          }
           return hiddenSensitive
-            ? { query: args.query, groups, hiddenSensitive, note: `有 ${hiddenSensitive} 条敏感知识因「云端访问」关闭而未返回` }
-            : { query: args.query, groups }
+            ? { ...base, hiddenSensitive, note: `有 ${hiddenSensitive} 条敏感知识因「云端访问」关闭而未返回` }
+            : base
         },
       }),
     ),
