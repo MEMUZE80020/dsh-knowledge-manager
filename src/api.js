@@ -9,7 +9,12 @@ import { decodeArchive, encodeArchive } from './core/archive-format.js'
 import { homedir } from 'node:os'
 import { syncAllLibraries } from './core/sync-all.js'
 
-const VERSION = readOwnVersion()
+// Read on every use, not once at import: `self-update` overwrites
+// package.json in place, and a cached string kept the panel showing the old
+// version until DSH restarted, with nothing in between to explain why.
+function currentVersion() {
+  return readOwnVersion()
+}
 
 // Both remotes carry the same releases and tags. The update check asks them in
 // parallel and prefers Gitee: it is the faster of the two from inside mainland
@@ -245,6 +250,13 @@ async function readJson(req) {
   }
 }
 
+/** The host HMR service when it can replace loaded modules, otherwise undefined. */
+function asHmr(value) {
+  return value && typeof value === 'object' && typeof value.runExclusive === 'function' && typeof value.reconcileProfile === 'function'
+    ? value
+    : undefined
+}
+
 export function createApiHandler(getStore, options = {}) {
   return async (req, res) => {
     const rejection = requestRejection(req, resolveConnection(options.getConnection))
@@ -296,7 +308,7 @@ export function createApiHandler(getStore, options = {}) {
           } catch {
             /* backups are best effort */
           }
-          return json(res, 200, { version: VERSION, libraries, broken, queue, backups, uncertain })
+          return json(res, 200, { version: currentVersion(), libraries, broken, queue, backups, uncertain })
         }
         if (path === 'search') {
           const library = q.get('lib') || ''
@@ -623,7 +635,7 @@ export function createApiHandler(getStore, options = {}) {
           const latest = rel.latest
           if (path === 'update-check') {
             return json(res, 200, {
-              current: VERSION,
+              current: currentVersion(),
               latest,
               url: rel.url,
               name: rel.name,
@@ -664,7 +676,43 @@ export function createApiHandler(getStore, options = {}) {
             const base = dir ? join(tmp, dir) : tmp
             for (const name of readdirSync(base)) cpSync(join(base, name), join(root, name), { recursive: true, force: true })
             rmSync(tmp, { recursive: true, force: true })
-            return json(res, 200, { ok: true, needsRestart: true, version: latest, site: rel.site })
+
+            // The files are on disk, but Node keeps running the module it already
+            // imported. Ask the host's HMR service to swap them in, the same way
+            // dsh-market updates itself: without it the new build only starts
+            // after a restart, and nothing on screen said so.
+            // The response object outlives this handler, so the swap result can
+            // still be reported on the request that asked for it.
+            const hmr = asHmr(options.getHmr?.())
+            if (hmr) {
+              try {
+                const report = await hmr.runExclusive(() => hmr.reconcileProfile())
+                const pending = Array.isArray(report?.pending) ? report.pending : []
+                const restartReason = report?.restartReason
+                if (restartReason === undefined && pending.length === 0) {
+                  return json(res, 200, { ok: true, needsRestart: false, reloaded: true, version: latest, site: rel.site })
+                }
+                return json(res, 200, {
+                  ok: true,
+                  needsRestart: true,
+                  reloaded: false,
+                  version: latest,
+                  site: rel.site,
+                  pending: pending.slice(0, 5).map((item) => String(item?.url ?? item)),
+                  ...(restartReason === undefined ? {} : { restartReason: String(restartReason) }),
+                })
+              } catch (error) {
+                return json(res, 200, {
+                  ok: true,
+                  needsRestart: true,
+                  reloaded: false,
+                  version: latest,
+                  site: rel.site,
+                  error: `热替换失败：${String(error?.message ?? error)}`,
+                })
+              }
+            }
+            return json(res, 200, { ok: true, needsRestart: true, reloaded: false, version: latest, site: rel.site })
           } catch (error) {
             return json(res, 200, { ok: false, error: String(error?.message ?? error) })
           }
@@ -1073,6 +1121,9 @@ export function registerApi(ctx, getStore) {
   const handler = createApiHandler(getStore, {
     // Resolved per request: the connection service may mount after the routes do.
     getConnection: () => (gateCtx ?? ctx).get?.('connection') ?? (gateCtx ?? ctx).connection,
+    // Same reason: hmr mounts with the rest of the profile, and a host without
+    // it simply cannot hot-swap (the caller falls back to "restart needed").
+    getHmr: () => ctx.get?.('hmr') ?? ctx.hmr,
   })
   let dispose
   try {

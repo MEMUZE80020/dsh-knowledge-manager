@@ -41,9 +41,33 @@ window.__ModuleLoader__.load({
     let pendingSection = ''
     let cachedUpdate = null
     let updateTimer = null
+    // An update that has been written to disk but is not running yet. Kept in
+    // localStorage so reopening the panel (or a fresh browser tab) still says
+    // so, instead of silently showing the old build and the update badge again.
+    const PENDING_KEY = 'kb-pending-update'
+    function readPendingUpdate() {
+      try {
+        const raw = window.localStorage.getItem(PENDING_KEY)
+        if (!raw) return null
+        const value = JSON.parse(raw)
+        return value && typeof value.version === 'string' ? value : null
+      } catch {
+        return null
+      }
+    }
+    function writePendingUpdate(value) {
+      try {
+        if (!value) window.localStorage.removeItem(PENDING_KEY)
+        else window.localStorage.setItem(PENDING_KEY, JSON.stringify(value))
+      } catch {
+        /* private mode or a hostile host: the in-memory state still works */
+      }
+    }
     function checkUpdateGlobal(force) {
       if (!force && cachedUpdate && Date.now() - cachedUpdate.at < 10 * 60 * 1000) return Promise.resolve(cachedUpdate)
-      return fetch(`${API}/update-check`)
+      // The answer names the version on disk, so it must never come from a
+      // browser cache: right after an update it would still say the old one.
+      return fetch(`${API}/update-check?t=${Date.now()}`)
         .then((r) => r.json())
         .then((data) => {
           const latest = String(data?.latest || '')
@@ -2683,7 +2707,18 @@ window.__ModuleLoader__.load({
       const [updateOpen, setUpdateOpen] = useState(false)
       const [updateBusy, setUpdateBusy] = useState(false)
       const [updateMsg, setUpdateMsg] = useState('')
-      const [updateReady, setUpdateReady] = useState(false)
+      const [pendingUpdate, setPendingUpdate] = useState(readPendingUpdate)
+      // Once the running server reports the version that was written to disk,
+      // the restart already happened: the reminder has done its job.
+      useEffect(() => {
+        if (!pendingUpdate || !update?.current) return undefined
+        if (cmpVersion(update.current, pendingUpdate.version) >= 0) {
+          writePendingUpdate(null)
+          setPendingUpdate(null)
+        }
+        return undefined
+      }, [pendingUpdate?.version, update?.current])
+      const updateReady = pendingUpdate !== null
       useEffect(() => {
         const onUpdate = (event) => setUpdate(event.detail)
         window.addEventListener('kb-update', onUpdate)
@@ -2821,9 +2856,13 @@ window.__ModuleLoader__.load({
             updateReady
               ? h(
                   'div',
-                  { style: { margin: '0 0 12px', padding: '10px 12px', borderRadius: 8, background: '#c0392b', color: '#fff', fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 } },
-                  h('span', null, `更新已下载（${update?.latest || ''}），请重启 DSH 后生效`),
-                  h('button', { style: { ...btn, background: '#fff', color: '#c0392b' }, onClick: () => setUpdateReady(false) }, '知道了'),
+                  { style: { margin: '0 0 12px', padding: '10px 12px', borderRadius: 8, background: '#c0392b', color: '#fff', fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+                  h(
+                    'span',
+                    null,
+                    `v${pendingUpdate?.version || update?.latest || ''} 已下载到本机，重启 DSH 后生效`,
+                  ),
+                  h('button', { style: { ...btn, background: '#fff', color: '#c0392b' }, onClick: () => { writePendingUpdate(null); setPendingUpdate(null) } }, '知道了'),
                 )
               : null,
             body,
@@ -2839,7 +2878,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { fontWeight: 600, fontSize: 15 } }, `发现新版本 ${update?.latest || ''}`),
                 h('div', { style: { fontSize: 12, opacity: 0.7 } }, `当前版本 v${update?.current || KB_VERSION}${update?.site ? ` · 来源 ${{ gitee: 'Gitee', github: 'GitHub' }[update.site] || update.site}` : ''}`),
                 update?.body ? h(MarkdownView, { text: update.body }) : h('div', { style: muted }, '该版本没有填写更新说明。'),
-                updateMsg ? h('div', { style: { ...muted, color: updateMsg.startsWith('更新已') ? '#2e9a6a' : '#c0392b' } }, updateMsg) : null,
+                updateMsg ? h('div', { style: { ...muted, color: updateMsg.startsWith('更新失败') ? '#c0392b' : '#2e9a6a' } }, updateMsg) : null,
                 h(
                   'div',
                   { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 } },
@@ -2850,8 +2889,30 @@ window.__ModuleLoader__.load({
                       setUpdateBusy(true)
                       try {
                         const res = await api('self-update')
-                        setUpdateMsg(res?.ok ? '更新已下载，请重启 DSH 生效' : `更新失败：${res?.error || '未知错误'}`)
-                        if (res?.ok) setUpdateReady(true)
+                        if (!res?.ok) {
+                          setUpdateMsg(`更新失败：${res?.error || '未知错误'}`)
+                        } else if (res?.reloaded) {
+                          // The host swapped the modules in place: the new build is
+                          // running already, so say that instead of asking for a
+                          // restart nobody needs.
+                          const version = String(res?.version || update?.latest || '')
+                          writePendingUpdate(null)
+                          setPendingUpdate(null)
+                          const fresh = await checkUpdateGlobal(true)
+                          if (fresh) setUpdate(fresh)
+                          setUpdateMsg(`已更新到 v${version}，已生效，无需重启`)
+                        } else {
+                          // Hot swap unavailable: the files are on disk, the old
+                          // module keeps running. Re-read the version from disk so
+                          // the panel stops showing the old one, and keep the
+                          // reminder visible after a reload of the page.
+                          const version = String(res?.version || update?.latest || '')
+                          const fresh = await checkUpdateGlobal(true)
+                          if (fresh) setUpdate(fresh)
+                          writePendingUpdate({ version, at: Date.now() })
+                          setPendingUpdate({ version, at: Date.now() })
+                          setUpdateMsg(`已下载到本机，DSH 不支持热替换，重启后生效`)
+                        }
                       } catch (e) {
                         setUpdateMsg(`更新失败：${e?.message || e}`)
                       } finally {
