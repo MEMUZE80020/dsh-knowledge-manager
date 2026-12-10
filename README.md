@@ -51,8 +51,8 @@ https://gitee.com/memuze/dsh-knowledge-manager.git
 ## 手动安装（ZIP）
 
 1. 下载安装包（任选其一）：
-   - Gitee：[dsh-knowledge-manager-0.3.8.tgz](https://gitee.com/memuze/dsh-knowledge-manager/releases/download/v0.3.8/dsh-knowledge-manager-0.3.8.tgz)
-   - GitHub：[dsh-knowledge-manager-0.3.8.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.8/dsh-knowledge-manager-0.3.8.tgz)
+   - Gitee：[dsh-knowledge-manager-0.3.9.tgz](https://gitee.com/memuze/dsh-knowledge-manager/releases/download/v0.3.9/dsh-knowledge-manager-0.3.9.tgz)
+   - GitHub：[dsh-knowledge-manager-0.3.9.tgz](https://github.com/MEMUZE80020/dsh-knowledge-manager/releases/download/v0.3.9/dsh-knowledge-manager-0.3.9.tgz)
 2. 解压到一个目录（`tar -xzf`，无需构建）
 3. DSH「插件 → 添加插件」选择解压目录；或 `dsh plugin --profile web add <解压目录绝对路径>`
 4. 重启 DSH 生效
