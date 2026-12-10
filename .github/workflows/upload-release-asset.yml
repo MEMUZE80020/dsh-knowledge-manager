@@ -1,0 +1,38 @@
+name: Upload release asset
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag to upload the tgz to
+        required: true
+        default: v0.3.9
+  push:
+    tags:
+      - 'v*-upload-asset'
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pack
+        run: npm pack
+      - name: Upload tgz to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RELEASE="${{ inputs.release }}"
+          else
+            RELEASE="${GITHUB_REF_NAME%-upload-asset}"
+          fi
+          echo "release: $RELEASE"
+          ls -la ./*.tgz
+          gh release upload "$RELEASE" ./*.tgz --clobber
